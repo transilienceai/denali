@@ -63,6 +63,14 @@ prove complete semantics or replace Denali's existing surface-parity tests.
 Maintainers should require **Platform delivery evidence** after adoption; this
 PR does not change repository protection, runtime APIs, scopes or provider roles.
 
+An older `dev` branch may initially lack both the checker and its policy. Its
+first promotion may use the current protected `main` SHA as the immutable gate
+baseline only when that SHA remains an ancestor and the proposed source tree
+matches it exactly. CI records that reviewed SHA and runs both the reviewed and
+proposed checkers. A partial policy, another base branch, stale main identity or
+any unreviewed tree difference fails closed. Once development contains the
+policy, its actual PR base remains authoritative like every ordinary PR.
+
 ## Ownership and rollout
 
 Product contracts and internal details stay here. Shared onboarding and public

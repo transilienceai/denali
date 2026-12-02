@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "product": "denali",
+  "change": "no_external_change",
+  "reason": "Permit initial delivery-policy adoption on an older dev branch only through exact current reviewed-main tree equality and retained main ancestry. Both reviewed and proposed checkers still run; ordinary and partial-policy bases retain fail-closed actual-base enforcement. Application capabilities, tenant authorization, saved connections, provider grants and client scopes do not change.",
+  "capabilities": [],
+  "contract_files": [],
+  "documentation_files": [],
+  "test_files": [],
+  "cli": {"impact": "none", "reason": "CI-only reviewed source promotion; public tools, typed commands and login scopes are unchanged."},
+  "gateway": {"impact": "none", "reason": "No runtime or Platform adapter contract changes."}
+}
