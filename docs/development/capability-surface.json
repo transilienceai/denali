@@ -9,7 +9,7 @@
   "release_named_write_count": 16,
   "release_named_resource_write_count": 4,
   "scope_statement": "Product feature parity through named guarded capabilities; deliberately not literal public API parity.",
-  "browser_operation_count": 118,
+  "browser_operation_count": 119,
   "exceptions": {
     "github_incomplete_recovery": "The optional retry_of body on the existing GitHub browser collection route is an authenticated admin checkpoint-recovery workflow. The server validates the full unchanged connection boundary and retains complete historical results without provider reads or fresh timestamps, then retries incomplete repositories only. No client repository list, connection edit or provider grant is accepted. Existing public named collection, jobs and results requests/projections remain unchanged; this private recovery option is deliberately not a new MCP/CLI parameter.",
     "connection_experience": "The provider catalog, durable onboarding receipts and fixed one-time navigation return are browser workflows. They expose rollout policy and safe lifecycle metadata without expanding connection scopes or provider permissions. Existing named validation, collection, job and result capabilities preserve their contracts; no new MCP tools or CLI release is required.",
@@ -483,7 +483,7 @@
       "method": "GET",
       "path": "/healthz",
       "handler": "health",
-      "browser_methods": [],
+      "browser_methods": ["deploymentHealth"],
       "class": "operator",
       "disposition": "excluded_health_navigation",
       "capability": null

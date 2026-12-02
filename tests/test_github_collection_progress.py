@@ -4,6 +4,7 @@ from importlib import import_module
 from types import SimpleNamespace
 
 from denali.api.connection_capabilities import connection_summary
+from denali.deployment_execution import DeploymentExecution
 
 
 def test_browser_progress_preserves_terminal_history_without_exposing_checkpoint(monkeypatch):
@@ -25,7 +26,9 @@ def test_browser_progress_preserves_terminal_history_without_exposing_checkpoint
 
     request = SimpleNamespace(
         state=SimpleNamespace(denali_auth=SimpleNamespace(can_write=True)),
-        app=SimpleNamespace(state=SimpleNamespace(repository=Repository())),
+        app=SimpleNamespace(state=SimpleNamespace(
+            repository=Repository(), deployment_execution=DeploymentExecution.from_environment({}),
+        )),
     )
     row = {
         "id": "connection", "provider": "github", "lifecycle_state": "active",
