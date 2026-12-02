@@ -219,7 +219,7 @@ def test_fingerprint_uses_database_identity_without_password(database):
     original = values(database)
     changed = {**original, "DENALI_DSN": make_conninfo(database, password="synthetic-unused")}
     assert readiness.snapshot_from_environment(original)["database_fingerprint"] \
-        == readiness.snapshot_from_environment(changed)["database_fingerprint"]
+        == readiness.database_identity_from_environment(changed)["database_fingerprint"]
     other_verifier = {**original, "CLERK_JWT_KEY": "different-public-verifier"}
     assert readiness.compare_snapshots(
         readiness.snapshot_from_environment(original),
