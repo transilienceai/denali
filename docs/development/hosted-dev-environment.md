@@ -4,6 +4,10 @@ This is the operator and coding-agent runbook for Denali's shared hosted develop
 Use it for Vercel previews, the stable development domain, authentication failures, Modal
 development deployment, and Neon development data. It does not authorize a production change.
 
+For preparing the Modal workspace move while preserving this isolated identity
+and database, use the [workspace migration runbook](modal-workspace-migration.md).
+Readiness staging does not change the live origin in the table below.
+
 ## Live environment contract
 
 | Boundary | Development value |

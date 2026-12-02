@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPT = Path(__file__).parents[1] / "scripts" / "deploy_modal_dev.sh"
 SHA = "a" * 40
 
@@ -37,8 +39,26 @@ esac
         bin_dir / "modal",
         """#!/usr/bin/env bash
 set -euo pipefail
+if [[ "$*" == "token info"* ]]; then
+  workspace="${FAKE_MODAL_WORKSPACE:-transilience}"
+  if [[ -z "${FAKE_MODAL_WORKSPACE:-}" ]]; then
+    if [[ "$*" == *"--profile transilience-dev"* \
+      || "${MODAL_TOKEN_ID:-}" == "ak-synthetic-destination-service-test" ]]; then
+      workspace="transilience-dev"
+    fi
+  fi
+  workspace_id="ac-v1CZ9TWcqA7282i3kcFYa9"
+  if [[ "$workspace" == "transilience-dev" ]]; then workspace_id="ac-vKiTpKS3Ayivec1BO6d1j5"; fi
+  printf 'Token: ak-synthetic-sensitive-metadata\nWorkspace: %s (%s)\n' "$workspace" "$workspace_id"
+  exit 0
+fi
 printf 'modal %s\n' "$*" >>"${FAKE_CALL_LOG}"
+printf 'schema-preparation %s %s\n' "$*" \
+  "${DENALI_DEPLOYMENT_PREPARE_SOURCE_SCHEMA:-unset}" >>"${FAKE_CALL_LOG}"
 printf 'jira-flag %s\n' "${DENALI_ENABLE_SHARED_JIRA_READS:-unset}" >>"${FAKE_CALL_LOG}"
+printf 'deployment %s %s %s %s %s\n' "${DENALI_DEPLOYMENT_WORKSPACE:-}" \
+  "${DENALI_DEPLOYMENT_ENVIRONMENT:-}" "${DENALI_DEPLOYMENT_APP:-}" \
+  "${DENALI_DEPLOYMENT_EXECUTION_MODE:-}" "${DENALI_DEPLOYMENT_REVISION:-}" >>"${FAKE_CALL_LOG}"
 """,
     )
     _executable(
@@ -69,6 +89,8 @@ exec "${FAKE_PYTHON}" "$@"
         "FAKE_PYTHON": sys.executable,
         "DENALI_MODAL_API_PROXY_KEY": "wk-synthetic-deploy-test",
         "DENALI_MODAL_API_PROXY_SECRET": "ws-synthetic-deploy-test",
+        "MODAL_TOKEN_ID": "ak-synthetic-service-user-test",
+        "MODAL_TOKEN_SECRET": "as-synthetic-service-user-test",
         "FAKE_GIT_STATUS": "",
         "FAKE_HEAD_SHA": SHA,
         "FAKE_REPOSITORY_ROOT": str(SCRIPT.parents[1]),
@@ -79,13 +101,16 @@ exec "${FAKE_PYTHON}" "$@"
     environment.pop("GITHUB_REF", None)
     environment.pop("GITHUB_SHA", None)
     environment.pop("DENALI_ENABLE_SHARED_JIRA_READS", None)
+    for key in list(environment):
+        if key.startswith("DENALI_DEPLOYMENT_"):
+            environment.pop(key)
     environment.update(overrides)
     return environment
 
 
-def _run(tmp_path: Path, **overrides: str) -> subprocess.CompletedProcess[str]:
+def _run(tmp_path: Path, *arguments: str, **overrides: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["bash", str(SCRIPT)],
+        ["bash", str(SCRIPT), *arguments],
         cwd=SCRIPT.parents[1],
         env=_environment(tmp_path, **overrides),
         capture_output=True,
@@ -151,10 +176,13 @@ def test_development_deploy_runs_checks_migration_deploy_and_smoke_tests(
     assert (
         "smoke scripts/verify_modal_ingress.py --environment development "
         "--modal-origin https://transilience-denali-dev--denali-dev-api.modal.run "
-        "--web-origin https://denali-dev.transilience.cloud --include-development-routes"
+        "--web-origin https://denali-dev.transilience.cloud "
+        f"--workspace transilience --execution-mode active --expected-revision {SHA} "
+        "--include-development-routes"
     ) in calls
     assert "wk-synthetic-deploy-test" not in calls
     assert "ws-synthetic-deploy-test" not in calls
+    assert calls.count(f"deployment transilience denali-dev denali-dev active {SHA}") == 4
 
 
 def test_development_deploy_rejects_stale_backend_without_shared_route(tmp_path: Path) -> None:
@@ -180,4 +208,72 @@ def test_development_deploy_rejects_invalid_jira_selector_before_modal(tmp_path:
 def test_development_deploy_rejects_empty_jira_selector_before_modal(tmp_path: Path) -> None:
     result = _run(tmp_path, DENALI_ENABLE_SHARED_JIRA_READS="")
     assert result.returncode == 2
+    assert not (tmp_path / "calls.log").exists()
+
+
+def test_destination_development_stages_with_exact_environment_and_profile(tmp_path):
+    result = _run(
+        tmp_path, "--workspace", "transilience-dev", "--execution-mode", "standby",
+        DENALI_TRANSILIENCE_DEV_API_PROXY_KEY="wk-synthetic-destination-test",
+        DENALI_TRANSILIENCE_DEV_API_PROXY_SECRET="ws-synthetic-destination-test",
+        DENALI_DEPLOYMENT_DATABASE_FINGERPRINT="f" * 64,
+    )
+    assert result.returncode == 0, result.stderr
+    calls = (tmp_path / "calls.log").read_text()
+    assert "migrate_database" not in calls
+    assert "database_status" not in calls
+    assert "modal deploy --profile transilience-dev --env denali-dev modal_app.py" in calls
+    assert "https://transilience-dev-denali-dev--denali-dev-api.modal.run" in calls
+    assert f"deployment transilience-dev denali-dev denali-dev standby {SHA}" in calls
+
+
+def test_development_activation_and_wrong_actual_workspace_fail_before_modal_actions(tmp_path):
+    result = _run(tmp_path, "--workspace", "transilience-dev", "--execution-mode", "active")
+    assert result.returncode == 2
+    assert "activation is blocked" in result.stderr
+    assert not (tmp_path / "calls.log").exists()
+
+
+def test_development_actual_credential_workspace_is_verified(tmp_path):
+    result = _run(tmp_path, FAKE_MODAL_WORKSPACE="transilience-dev")
+    assert result.returncode == 1
+    assert "authenticated Modal workspace could not be verified" in result.stderr
+    assert "ak-synthetic-sensitive-metadata" not in result.stdout + result.stderr
+    assert not (tmp_path / "calls.log").exists()
+
+
+def test_explicit_pinned_development_source_preparation_runs_only_schema_migration(tmp_path):
+    result = _run(
+        tmp_path, "--workspace", "transilience", "--execution-mode", "standby",
+        "--prepare-source-schema", "--database-fingerprint", "f" * 64,
+    )
+    assert result.returncode == 0, result.stderr
+    calls = (tmp_path / "calls.log").read_text()
+    assert calls.splitlines().count(
+        "modal run --profile transilience --env denali-dev modal_app.py::migrate_database"
+    ) == 1
+    assert "database_status" not in calls
+    assert f"deployment transilience denali-dev denali-dev standby {SHA}" in calls
+    assert (
+        "schema-preparation run --profile transilience --env denali-dev "
+        "modal_app.py::migrate_database true"
+    ) in calls
+    assert (
+        "schema-preparation deploy --profile transilience --env denali-dev modal_app.py false"
+    ) in calls
+
+
+@pytest.mark.parametrize("workspace,mode,pin", [
+    ("transilience", "active", "f" * 64),
+    ("transilience", "draining", "f" * 64),
+    ("transilience", "standby", ""),
+    ("transilience-dev", "standby", "f" * 64),
+])
+def test_schema_preparation_is_not_a_general_standby_write_bypass(tmp_path, workspace, mode, pin):
+    result = _run(
+        tmp_path, "--workspace", workspace, "--execution-mode", mode,
+        "--prepare-source-schema", "--database-fingerprint", pin,
+    )
+    assert result.returncode == 2
+    assert "Source schema preparation requires" in result.stderr
     assert not (tmp_path / "calls.log").exists()

@@ -87,6 +87,10 @@ def test_guarded_helpers_import_actual_modal_module_with_clean_interpreter(
         tmp_path / "bin" / "modal",
         """#!/usr/bin/env bash
 set -euo pipefail
+if [[ "$*" == "token info"* ]]; then
+  printf 'Workspace: transilience (ac-v1CZ9TWcqA7282i3kcFYa9)\n'
+  exit 0
+fi
 "${FAKE_CLEAN_PYTHON}" -S -c "${FAKE_IMPORT_PROBE}"
 printf 'modal %s\n' "$*" >>"${FAKE_CALL_LOG}"
 """,
