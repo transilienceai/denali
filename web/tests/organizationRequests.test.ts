@@ -55,6 +55,24 @@ test("workspace authorization honors its caller cancellation signal", async () =
   assert.equal(requests, 0);
 });
 
+test("deployment notice reads the existing health endpoint once with organization cancellation", async () => {
+  const requests: Array<{ url: string; init?: RequestInit }> = [];
+  globalThis.fetch = async (url, init) => {
+    requests.push({ url: String(url), init });
+    return new Response(JSON.stringify({ deployment: { execution_mode: "canary" } }));
+  };
+  configureApiTokenProvider(async () => "fixture-session");
+  const controller = new AbortController();
+  assert.deepEqual(await api.deploymentHealth(controller.signal), { deployment: { execution_mode: "canary" } });
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, "/api/healthz");
+  assert.equal(requests[0].init?.method ?? "GET", "GET");
+  assert.equal(new Headers(requests[0].init?.headers).get("Authorization"), "Bearer fixture-session");
+  controller.abort();
+  await assert.rejects(api.deploymentHealth(controller.signal), { name: "AbortError" });
+  assert.equal(requests.length, 1);
+});
+
 test("catalog and workflow resume remain authenticated same-origin reads", async () => {
   const requests: Array<{ url: string; init?: RequestInit }> = [];
   globalThis.fetch = async (url, init) => {

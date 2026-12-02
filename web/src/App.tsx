@@ -98,6 +98,8 @@ import {
 } from "./navigation";
 import { applicableDetectionEvaluations, inventoryEvidenceSummary } from "./presentation";
 import { applyTheme, currentTheme, nextTheme, type Theme } from "./theme";
+import type { DeploymentMode } from "./deploymentStatus";
+import { WorkspaceUpdateNotice } from "./WorkspaceUpdateNotice";
 import type {
   Asset,
   AssetDetail,
@@ -293,7 +295,7 @@ function microsoftConsentFailureDetail(provider: "Entra", reason: string | null)
   return `Microsoft rejected the ${provider} consent request. Launch consent again and review Microsoft’s message.`;
 }
 
-function App({ canWrite = true, accountControls, profilePage }: { canWrite?: boolean; accountControls?: ReactNode; profilePage?: ReactNode }) {
+function App({ canWrite = true, accountControls, profilePage, deploymentMode = null, onRefreshAccess }: { canWrite?: boolean; accountControls?: ReactNode; profilePage?: ReactNode; deploymentMode?: DeploymentMode | null; onRefreshAccess?: () => void }) {
   const [entraSetupReturn] = useState(readEntraSetupReturn);
   const [githubSetupReturn] = useState(readGitHubSetupReturn);
   const [azureReposSetupReturn] = useState(readAzureReposSetupReturn);
@@ -638,11 +640,12 @@ function App({ canWrite = true, accountControls, profilePage }: { canWrite?: boo
           page={page}
           theme={theme}
           onMenu={() => setSidebarOpen(true)}
-          onRefresh={loadAll}
+          onRefresh={() => { onRefreshAccess?.(); void loadAll(); }}
           onToggleTheme={() => setTheme((value) => nextTheme(value))}
           accountControls={accountControls}
         />
         <div className="workspace">
+          <WorkspaceUpdateNotice mode={deploymentMode} />
           {(visibleRunningOperations.length > 0 || connectionMonitorError) && <ConnectionBackgroundStatus
             operations={visibleRunningOperations}
             pollingError={connectionMonitorError}
@@ -680,7 +683,7 @@ function App({ canWrite = true, accountControls, profilePage }: { canWrite?: boo
               onNavigate={navigate}
             />
             ) : page === "connections" ? (
-            <ConnectionsPage connections={connections} selectedId={navigation.query.connection} showCreate={navigation.query.new === "1" || Boolean(navigation.query.onboarding)} navigation={filterNavigation} onSelect={selectConnection} onShowCreate={showConnectionCreate} onChanged={loadAll} onOperationAccepted={handleConnectionOperationAccepted} entraSetupReturn={entraSetupReturn} githubSetupReturn={githubSetupReturn} azureReposSetupReturn={azureReposSetupReturn} canWrite={canWrite} />
+            <ConnectionsPage connections={connections} selectedId={navigation.query.connection} showCreate={navigation.query.new === "1" || Boolean(navigation.query.onboarding)} navigation={filterNavigation} onSelect={selectConnection} onShowCreate={showConnectionCreate} onChanged={loadAll} onOperationAccepted={handleConnectionOperationAccepted} entraSetupReturn={entraSetupReturn} githubSetupReturn={githubSetupReturn} azureReposSetupReturn={azureReposSetupReturn} canWrite={canWrite} temporaryReadOnly={deploymentMode === "canary"} />
           ) : page === "inventory" ? (
             <Inventory
               summary={summary}
@@ -2863,6 +2866,7 @@ export function ConnectionsPage({
   githubSetupReturn,
   azureReposSetupReturn,
   canWrite,
+  temporaryReadOnly = false,
 }: {
   connections: Connection[];
   selectedId?: string;
@@ -2876,6 +2880,7 @@ export function ConnectionsPage({
   githubSetupReturn: GitHubSetupReturn | null;
   azureReposSetupReturn: AzureReposSetupReturn | null;
   canWrite: boolean;
+  temporaryReadOnly?: boolean;
 }) {
   const provider = (["aws", "azure", "azure_repos", "entra", "gcp", "github", "google_workspace"] as const).includes(navigation.values.provider as ConnectionProvider)
     ? navigation.values.provider as ConnectionProvider
@@ -3484,7 +3489,7 @@ export function ConnectionsPage({
         <button data-connector-focus="add" className="primary-action" onClick={() => { setNativeRequested(false); setWizardPhase("grant"); onShowCreate(!showCreate); }}><Plus /> {showCreate ? "Close setup" : "Add connection"}</button>
       </div>}
     </section>}
-    {!canWrite && <section className="read-only-banner"><ShieldCheck /><div><strong>Read-only organization role</strong><span>An organization admin must create, validate, disable, or delete connections.</span></div></section>}
+    {!canWrite && !temporaryReadOnly && <section className="read-only-banner"><ShieldCheck /><div><strong>Read-only organization role</strong><span>An organization admin must create, validate, disable, or delete connections.</span></div></section>}
     {!setupOpen && <section className="connection-boundary"><ShieldCheck /><div><strong>Connection health is not a risk verdict.</strong><span>A healthy connection means the configured role and declared validation calls worked. It does not mean collection is complete, findings are absent, or the connected environment is safe.</span></div></section>}
     {entraSetupReturn && <div className={`connection-consent-return ${entraSetupReturn.state}`}>
       {entraSetupReturn.state === "succeeded" ? <CircleCheck /> : <CircleAlert />}
@@ -3553,7 +3558,7 @@ export function ConnectionsPage({
         <div className="connection-list">{connections.map((connection) => <button key={connection.id} className={selected?.id === connection.id ? "active" : ""} onClick={() => onSelect(connection.id)}><ConnectionProviderIcon provider={connection.provider} /><span><strong>{connection.display_name}</strong><small>{connection.provider === "aws" ? `${connection.configuration.account_id} · ${(connection.configuration.coverage_mode ?? "automatic") === "automatic" ? "all enabled regions" : (connection.configuration.regions ?? []).join(", ")}` : connection.provider === "azure" ? `${connection.configuration.tenant_id} · ${connection.configuration.subscriptions?.length ?? 0} selected subscriptions` : connection.provider === "azure_repos" ? `${connection.configuration.organization} · ${connection.configuration.repositories?.length ?? 0} exact repositories` : connection.provider === "entra" ? `${connection.configuration.tenant_id} · tenant-wide Graph read` : connection.provider === "gcp" ? `${connection.configuration.projects?.length ?? 0} selected projects` : connection.provider === "google_workspace" ? `${connection.configuration.domain} · domain-wide audit read` : `${connection.configuration.account_login ?? "not installed"} · ${connection.configuration.repositories?.length ?? 0} exact repositories`}</small></span><ConnectionHealth connection={connection} /></button>)}{connections.length === 0 && <div className="empty-state"><CloudCog /><strong>No connections configured</strong><span>Create a cloud, directory, workspace, or source-repository connection to begin.</span></div>}</div>
       </section>
       {selected && <div className={`connection-detail-stack ${canWrite ? "" : "read-only-detail"}`} data-connector-focus="detail" tabIndex={-1} role="region" aria-label="Connection details">
-        {!canWrite && <p className="connector-read-only-note">Read-only access. Organization administrators manage setup and run connection actions.</p>}
+        {!canWrite && <p className="connector-read-only-note">{temporaryReadOnly ? "Connection changes are paused while the update is verified." : "Read-only access. Organization administrators manage setup and run connection actions."}</p>}
         <ConnectionActionContext.Provider value={canWrite}>
         <fieldset className="connection-detail-access" aria-label="Connection evidence and actions">
         <ConnectionJourney connection={selected} />

@@ -21,7 +21,7 @@ on:
         required: true
         type: choice
         default: active
-        options: [active, draining, standby]
+        options: [active, draining, standby, canary]
       migration_run_id:
         description: Optional correlation ID for the guarded migration coordinator
         required: false
@@ -101,9 +101,10 @@ jobs:
       name: production
       url: https://denali.transilience.cloud
     env:
+      DENALI_ACTIVE_MODAL_WORKSPACE: ${{ vars.DENALI_ACTIVE_MODAL_WORKSPACE || 'transilience' }}
       DENALI_DEPLOYMENT_WORKSPACE: ${{ github.event_name == 'workflow_dispatch' && inputs.workspace != 'current' && inputs.workspace || vars.DENALI_ACTIVE_MODAL_WORKSPACE || 'transilience' }}
       DENALI_DEPLOYMENT_EXECUTION_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.execution_mode || 'active' }}
-      DENALI_DEPLOYMENT_DATABASE_FINGERPRINT: ${{ inputs.database_fingerprint || '' }}
+      DENALI_DEPLOYMENT_DATABASE_FINGERPRINT: ${{ inputs.database_fingerprint || vars.DENALI_ACTIVE_DATABASE_FINGERPRINT || '' }}
       DENALI_DEPLOYMENT_PREPARE_SOURCE_SCHEMA: ${{ inputs.prepare_source_schema && 'true' || 'false' }}
       # The guarded helper selects the exact workspace pair. Missing destination
       # credentials fail closed, with no legacy credential fallback.

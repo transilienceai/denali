@@ -77,7 +77,7 @@ def test_explicit_execution_identity_rejects_actual_modal_environment_mismatch()
 
 
 @pytest.mark.parametrize("shared", [False, True])
-@pytest.mark.parametrize("mode", ["active", "draining", "standby"])
+@pytest.mark.parametrize("mode", ["active", "draining", "standby", "canary"])
 @pytest.mark.parametrize("app,environment", [
     ("denali-production", "denali-prod"), ("denali-dev", "denali-dev"),
 ])
@@ -131,8 +131,11 @@ def test_graph_identity_is_identical_on_remote_reimport(
         assert (remote[name].options["schedule"] is not None) == (mode == "active")
 
 
-def test_standby_manual_and_duplicate_workers_never_claim_or_initialize_providers(monkeypatch):
-    graph = load_graph(monkeypatch, "standby")
+@pytest.mark.parametrize("mode", ["standby", "canary"])
+def test_standby_manual_and_duplicate_workers_never_claim_or_initialize_providers(
+    monkeypatch, mode,
+):
+    graph = load_graph(monkeypatch, mode)
     import denali.store.repository as store
 
     monkeypatch.setattr(store, "PostgresInventoryRepository", lambda *_args: pytest.fail(
@@ -154,7 +157,7 @@ def test_standby_manual_and_duplicate_workers_never_claim_or_initialize_provider
     graph["_after_collection_succeeded"]("tenant", JOB, "aws_deployments", {})
 
 
-@pytest.mark.parametrize("mode", ["standby", "draining"])
+@pytest.mark.parametrize("mode", ["standby", "draining", "canary"])
 def test_nonactive_crons_and_operator_producers_do_not_enter_repository(monkeypatch, mode):
     graph = load_graph(monkeypatch, mode, publisher="true")
     for name in (

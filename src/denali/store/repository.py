@@ -315,16 +315,37 @@ def _deployment_identity_from_attributes(
 
 
 class PostgresInventoryRepository:
-    def __init__(self, dsn: str):
+    def __init__(self, dsn: str, *, read_only: bool = False):
         self._dsn = dsn
+        self._read_only = read_only
         self._collection_claim: tuple[str, int] | None = None
+
+    def as_read_only(self) -> PostgresInventoryRepository:
+        """Independent connection policy for the canary API, never a worker repository."""
+        return PostgresInventoryRepository(self._dsn, read_only=True)
+
+    def _connect(self, **kwargs) -> psycopg.Connection[Any]:
+        if self._read_only:
+            kwargs.setdefault("connect_timeout", 5)
+        connection = psycopg.connect(self._dsn, **kwargs)
+        if self._read_only:
+            # Psycopg emits BEGIN READ ONLY for every transaction. Do not put
+            # startup options in the Neon pooled DSN, or rely on a route's name.
+            try:
+                connection.read_only = True
+                connection.execute("SET LOCAL statement_timeout = '10000ms'")
+                connection.execute("SET LOCAL lock_timeout = '1500ms'")
+            except Exception:
+                connection.close()
+                raise
+        return connection
 
     def for_collection_claim(self, job_id: str, attempt_count: int) -> PostgresInventoryRepository:
         """Fence GitHub evidence transactions to one live durable worker generation."""
 
         if type(attempt_count) is not int or attempt_count < 1:
             raise ValueError("invalid collection claim generation")
-        scoped = PostgresInventoryRepository(self._dsn)
+        scoped = PostgresInventoryRepository(self._dsn, read_only=self._read_only)
         scoped._collection_claim = (job_id, attempt_count)
         return scoped
 
@@ -375,7 +396,7 @@ class PostgresInventoryRepository:
     ) -> tuple[bool, dict[str, Any]]:
         """Reserve before side effects; crash/timeout never permits duplicate execution."""
 
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             with connection.transaction():
                 inserted = connection.execute(
                     """
@@ -418,7 +439,7 @@ class PostgresInventoryRepository:
     ) -> None:
         """Persist identifiers and outcome only; never the action input or response."""
 
-        with psycopg.connect(self._dsn) as connection:
+        with self._connect() as connection:
             connection.execute(
                 """
                 UPDATE gateway_connection_action
@@ -440,7 +461,7 @@ class PostgresInventoryRepository:
     def resolve_tenant(self, clerk_organization_id: str) -> str:
         """Return the stable Denali UUID for an authenticated Clerk organization."""
 
-        with psycopg.connect(self._dsn) as connection:
+        with self._connect() as connection:
             row = connection.execute(
                 """
                 INSERT INTO denali_tenant (clerk_organization_id)
@@ -457,7 +478,7 @@ class PostgresInventoryRepository:
     def lookup_tenant(self, clerk_organization_id: str) -> str | None:
         """Read an existing mapping without creating a tenant for machine traffic."""
 
-        with psycopg.connect(self._dsn) as connection:
+        with self._connect() as connection:
             row = connection.execute(
                 "SELECT id FROM denali_tenant WHERE clerk_organization_id = %s",
                 (clerk_organization_id,),
@@ -467,7 +488,7 @@ class PostgresInventoryRepository:
     def ingest(self, tenant_id: str, batch: InventoryBatch) -> dict[str, int]:
         """Persist a batch atomically and reconcile only completely covered planes."""
 
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             with connection.transaction():
                 self._assert_collection_claim(connection, tenant_id, batch.connection_id)
                 _lock_tenant_evidence_mutation(connection, tenant_id)
@@ -538,7 +559,7 @@ class PostgresInventoryRepository:
     def ingest_findings(self, tenant_id: str, batch: FindingBatch) -> dict[str, int]:
         """Persist finding observations without manufacturing inventory assets."""
 
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             with connection.transaction():
                 self._assert_collection_claim(connection, tenant_id, batch.connection_id)
                 _lock_tenant_evidence_mutation(connection, tenant_id)
@@ -608,7 +629,7 @@ class PostgresInventoryRepository:
     def ingest_vulnerabilities(self, tenant_id: str, batch: VulnerabilityBatch) -> dict[str, int]:
         """Persist scanner observations without manufacturing referenced inventory."""
 
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             with connection.transaction():
                 _lock_tenant_evidence_mutation(connection, tenant_id)
                 self._insert_run(connection, tenant_id, batch)
@@ -667,7 +688,7 @@ class PostgresInventoryRepository:
         inserted = 0
         linked_entities = 0
         unresolved_entities = 0
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             with connection.transaction():
                 _lock_tenant_evidence_mutation(connection, tenant_id)
                 self._insert_run(connection, tenant_id, batch)
@@ -776,7 +797,7 @@ class PostgresInventoryRepository:
         limit: int = 100,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             rows = connection.execute(
                 """
                 SELECT event.*,
@@ -830,7 +851,7 @@ class PostgresInventoryRepository:
         return [dict(row) for row in rows]
 
     def get_activity(self, tenant_id: str, activity_id: str) -> dict[str, Any] | None:
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             event = connection.execute(
                 "SELECT * FROM activity_event WHERE tenant_id = %s::uuid AND id = %s::uuid",
                 (tenant_id, activity_id),
@@ -863,7 +884,7 @@ class PostgresInventoryRepository:
         return result
 
     def activity_summary(self, tenant_id: str, *, include_fixtures: bool = False) -> dict[str, Any]:
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             totals = connection.execute(
                 """
                 SELECT count(*) AS total,
@@ -910,7 +931,7 @@ class PostgresInventoryRepository:
     ) -> list[dict[str, Any]]:
         """Return bounded runtime-session summaries derived from immutable activity."""
 
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             rows = connection.execute(
                 self._runtime_session_summary_sql(
                     """
@@ -944,7 +965,7 @@ class PostgresInventoryRepository:
     ) -> dict[str, Any] | None:
         """Return an ordered, parent-linked session investigation for one tenant."""
 
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             session = connection.execute(
                 self._runtime_session_summary_sql(
                     "event.tenant_id = %s::uuid AND event.session_key = %s"
@@ -1123,7 +1144,7 @@ class PostgresInventoryRepository:
     def evaluate_runtime_detections(self, tenant_id: str) -> dict[str, Any]:
         """Evaluate explainable detections without mutating their source observations."""
 
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             with connection.transaction():
                 _lock_tenant_evidence_mutation(connection, tenant_id)
                 snapshot = self._load_detection_snapshot(connection, tenant_id)
@@ -1272,7 +1293,7 @@ class PostgresInventoryRepository:
         limit: int = 100,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             rows = connection.execute(
                 """
                 SELECT detection.*,
@@ -1299,7 +1320,7 @@ class PostgresInventoryRepository:
         return [dict(row) for row in rows]
 
     def get_runtime_detection(self, tenant_id: str, detection_id: str) -> dict[str, Any] | None:
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             detection = connection.execute(
                 """
                 SELECT * FROM runtime_detection
@@ -1389,7 +1410,7 @@ class PostgresInventoryRepository:
     ) -> dict[str, Any] | None:
         """Record a manual response proposal bound to exact detection evidence."""
 
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             detection = connection.execute(
                 """
                 SELECT 1 FROM runtime_detection
@@ -1455,7 +1476,7 @@ class PostgresInventoryRepository:
     ) -> dict[str, Any] | None:
         """Capture an independent approval decision without executing provider changes."""
 
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             row = connection.execute(
                 """
                 UPDATE runtime_response_request
@@ -1496,7 +1517,7 @@ class PostgresInventoryRepository:
                 ensure_ascii=False,
             ).encode()
         ).hexdigest()
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             with connection.transaction():
                 connection.execute(
                     "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
@@ -1700,7 +1721,7 @@ class PostgresInventoryRepository:
         return result
 
     def runtime_detection_summary(self, tenant_id: str) -> dict[str, Any]:
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             by_state = connection.execute(
                 """
                 SELECT state, count(*) AS count FROM runtime_detection
@@ -1723,7 +1744,7 @@ class PostgresInventoryRepository:
         }
 
     def latest_runtime_detection_evaluations(self, tenant_id: str) -> list[dict[str, Any]]:
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             rows = connection.execute(
                 """
                 SELECT rule_uid, state, confirmed_detections, incomplete_candidates,
@@ -1790,7 +1811,7 @@ class PostgresInventoryRepository:
         limit: int = 100,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             rows = connection.execute(
                 """
                 SELECT v.*, winner.aliases, winner.title, winner.description,
@@ -1859,7 +1880,7 @@ class PostgresInventoryRepository:
         return [dict(row) for row in rows]
 
     def get_vulnerability(self, tenant_id: str, vulnerability_id: str) -> dict[str, Any] | None:
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             vulnerability = connection.execute(
                 """
                 SELECT v.*,
@@ -1924,7 +1945,7 @@ class PostgresInventoryRepository:
         return result
 
     def vulnerability_summary(self, tenant_id: str) -> dict[str, Any]:
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             rows = connection.execute(
                 """
                 SELECT v.state, winner.severity, winner.fix_state,
@@ -1988,7 +2009,7 @@ class PostgresInventoryRepository:
         limit: int = 100,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             rows = connection.execute(
                 """
                 SELECT f.*,
@@ -2013,7 +2034,7 @@ class PostgresInventoryRepository:
         return [dict(row) for row in rows]
 
     def get_finding(self, tenant_id: str, finding_id: str) -> dict[str, Any] | None:
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             finding = connection.execute(
                 "SELECT * FROM finding WHERE tenant_id = %s::uuid AND id = %s::uuid",
                 (tenant_id, finding_id),
@@ -2061,7 +2082,7 @@ class PostgresInventoryRepository:
         return result
 
     def finding_summary(self, tenant_id: str) -> dict[str, Any]:
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             by_state = connection.execute(
                 """
                 SELECT state, count(*) AS count
@@ -2087,7 +2108,7 @@ class PostgresInventoryRepository:
     def evaluate_issues(self, tenant_id: str) -> dict[str, Any]:
         """Recompute deterministic issues from currently active evidence."""
 
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             with connection.transaction():
                 _lock_tenant_evidence_mutation(connection, tenant_id)
                 snapshot = self._load_correlation_snapshot(connection, tenant_id)
@@ -2226,7 +2247,7 @@ class PostgresInventoryRepository:
         limit: int = 100,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             rows = connection.execute(
                 """
                 SELECT i.*,
@@ -2259,7 +2280,7 @@ class PostgresInventoryRepository:
         return [dict(row) for row in rows]
 
     def get_issue(self, tenant_id: str, issue_id: str) -> dict[str, Any] | None:
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             issue = connection.execute(
                 "SELECT * FROM issue WHERE tenant_id = %s::uuid AND id = %s::uuid",
                 (tenant_id, issue_id),
@@ -2358,7 +2379,7 @@ class PostgresInventoryRepository:
         return result
 
     def issue_summary(self, tenant_id: str) -> dict[str, Any]:
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             by_state = connection.execute(
                 """
                 SELECT state, count(*) AS count FROM issue
@@ -2381,7 +2402,7 @@ class PostgresInventoryRepository:
         }
 
     def latest_issue_evaluations(self, tenant_id: str) -> list[dict[str, Any]]:
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             rows = connection.execute(
                 """
                 SELECT rule_uid, state, confirmed_issues, incomplete_candidates,
@@ -2396,7 +2417,7 @@ class PostgresInventoryRepository:
     def deployment_targets(self, tenant_id: str) -> list[dict[str, Any]]:
         """Return active, independently asserted workloads eligible for IaC correlation."""
 
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             rows = connection.execute(
                 f"""
                 SELECT a.natural_key, winner.display_name, winner.attributes,
@@ -2451,7 +2472,7 @@ class PostgresInventoryRepository:
     ) -> list[dict[str, Any]]:
         """Return proven repository-to-workload links and their runtime context."""
 
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             rows = connection.execute(
                 f"""
                 SELECT deployment.id, deployment.assertion_type, deployment.confidence,
@@ -2925,7 +2946,7 @@ class PostgresInventoryRepository:
     ) -> list[dict[str, Any]]:
         """Return latest source-collection and correlation disposition per repository."""
 
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             rows = connection.execute(
                 """
                 WITH latest_source AS (
@@ -3003,7 +3024,7 @@ class PostgresInventoryRepository:
     ) -> tuple[dict[str, Any], bool]:
         """Create one durable active validation job per tenant and connection."""
 
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             with connection.transaction():
                 target = connection.execute(
                     """
@@ -3093,7 +3114,7 @@ class PostgresInventoryRepository:
                 separators=(",", ":"),
             ).encode()
         ).hexdigest()
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             with connection.transaction():
                 connection.execute(
                     "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
@@ -3265,7 +3286,7 @@ class PostgresInventoryRepository:
     def claim_connection_validation_job(
         self, job_id: str, *, lease_seconds: int
     ) -> dict[str, Any] | None:
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             row = connection.execute(
                 """
                 UPDATE connection_validation_job
@@ -3284,7 +3305,7 @@ class PostgresInventoryRepository:
         return None if row is None else dict(row)
 
     def set_connection_validation_call_id(self, job_id: str, call_id: str) -> None:
-        with psycopg.connect(self._dsn) as connection:
+        with self._connect() as connection:
             connection.execute(
                 """
                 UPDATE connection_validation_job SET modal_call_id = %s
@@ -3294,7 +3315,7 @@ class PostgresInventoryRepository:
             )
 
     def complete_connection_validation_job(self, job_id: str) -> None:
-        with psycopg.connect(self._dsn) as connection:
+        with self._connect() as connection:
             connection.execute(
                 """
                 UPDATE connection_validation_job
@@ -3306,7 +3327,7 @@ class PostgresInventoryRepository:
             )
 
     def fail_connection_validation_job(self, job_id: str, summary: str) -> None:
-        with psycopg.connect(self._dsn) as connection:
+        with self._connect() as connection:
             connection.execute(
                 """
                 UPDATE connection_validation_job
@@ -3341,7 +3362,7 @@ class PostgresInventoryRepository:
                 """
         else:
             raise ValueError("unsupported connection job type")
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             return connection.execute(query, (tenant_id, connection_id, job_id)).fetchone()
 
     def connection_validation_job_state(self, tenant_id: str, connection_id: str) -> str:
@@ -3350,23 +3371,24 @@ class PostgresInventoryRepository:
     def connection_validation_status(self, tenant_id: str, connection_id: str) -> dict[str, Any]:
         """Return active and latest terminal validation-job state without validation data."""
 
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
-            connection.execute(
-                """
-                UPDATE connection_validation_job
-                SET state = 'failed', completed_at = now(), lease_expires_at = NULL,
-                    error_summary = CASE
-                      WHEN state = 'queued' THEN 'Validation dispatch timed out.'
-                      ELSE 'Validation worker lease expired.'
-                    END
-                WHERE tenant_id = %s::uuid AND connection_id = %s::uuid
-                  AND (
-                    (state = 'running' AND lease_expires_at < now())
-                    OR (state = 'queued' AND created_at < now() - interval '30 minutes')
-                  )
-                """,
-                (tenant_id, connection_id),
-            )
+        with self._connect(row_factory=dict_row) as connection:
+            if not self._read_only:
+                connection.execute(
+                    """
+                    UPDATE connection_validation_job
+                    SET state = 'failed', completed_at = now(), lease_expires_at = NULL,
+                        error_summary = CASE
+                          WHEN state = 'queued' THEN 'Validation dispatch timed out.'
+                          ELSE 'Validation worker lease expired.'
+                        END
+                    WHERE tenant_id = %s::uuid AND connection_id = %s::uuid
+                      AND (
+                        (state = 'running' AND lease_expires_at < now())
+                        OR (state = 'queued' AND created_at < now() - interval '30 minutes')
+                      )
+                    """,
+                    (tenant_id, connection_id),
+                )
             active = connection.execute(
                 """
                 SELECT 1 FROM connection_validation_job
@@ -3411,7 +3433,7 @@ class PostgresInventoryRepository:
             retry_incomplete and collection_kind != "github_source"
         ):
             raise ValueError("incomplete retry is available only for GitHub source collection")
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             with connection.transaction():
                 target = connection.execute(
                     """
@@ -3503,7 +3525,7 @@ class PostgresInventoryRepository:
             raise ValueError("runtime collection interval must be between 1 and 60 minutes")
         if not 1 <= limit <= 500:
             raise ValueError("runtime collection target limit must be between 1 and 500")
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             rows = connection.execute(
                 """
                 SELECT provider.tenant_id, provider.id AS connection_id
@@ -3547,7 +3569,7 @@ class PostgresInventoryRepository:
     ) -> datetime | None:
         """Return the last window end that is safe to advance for one tenant connection."""
 
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             row = connection.execute(
                 """
                 SELECT max((result->>'window_end')::timestamptz) AS cursor
@@ -3571,7 +3593,7 @@ class PostgresInventoryRepository:
             raise ValueError("runtime collection interval must be between 1 and 60 minutes")
         if not 1 <= limit <= 500:
             raise ValueError("runtime collection target limit must be between 1 and 500")
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             rows = connection.execute(
                 """
                 SELECT provider.tenant_id, provider.id AS connection_id
@@ -3615,7 +3637,7 @@ class PostgresInventoryRepository:
     ) -> datetime | None:
         """Return the last Azure runtime window end that is safe to advance."""
 
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             row = connection.execute(
                 """
                 SELECT max((result->>'window_end')::timestamptz) AS cursor
@@ -3635,7 +3657,7 @@ class PostgresInventoryRepository:
     ) -> dict[str, Any] | None:
         if type(lease_seconds) is not int or not 1 <= lease_seconds <= 86_400:
             raise ValueError("invalid collection worker lease")
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             # The provider lock precedes the job lock, as in evidence writes and
             # disable. Other providers retain their established claim behavior.
             provider = connection.execute(
@@ -3724,7 +3746,7 @@ class PostgresInventoryRepository:
         return None if row is None else dict(row)
 
     def collection_job_is_current(self, job_id: str, attempt_count: int) -> bool:
-        with psycopg.connect(self._dsn) as connection:
+        with self._connect() as connection:
             row = connection.execute(
                 """
                 SELECT 1 FROM connection_collection_job job
@@ -3745,7 +3767,7 @@ class PostgresInventoryRepository:
     ) -> dict[str, Any] | None:
         if type(attempt_count) is not int or attempt_count < 1:
             raise ValueError("invalid collection claim generation")
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             provider = connection.execute(
                 """
                 SELECT provider.id FROM provider_connection provider
@@ -3880,7 +3902,7 @@ class PostgresInventoryRepository:
 
         if type(limit) is not int or not 1 <= limit <= 500:
             raise ValueError("collection recovery limit must be between 1 and 500")
-        with psycopg.connect(self._dsn) as connection:
+        with self._connect() as connection:
             connection.execute(
                 """
                 UPDATE connection_collection_job job
@@ -3920,7 +3942,7 @@ class PostgresInventoryRepository:
         return [str(row[0]) for row in rows]
 
     def set_connection_collection_call_id(self, job_id: str, call_id: str) -> None:
-        with psycopg.connect(self._dsn) as connection:
+        with self._connect() as connection:
             connection.execute(
                 """
                 UPDATE connection_collection_job SET modal_call_id = %s
@@ -3932,7 +3954,7 @@ class PostgresInventoryRepository:
     def fail_connection_collection_job(self, job_id: str, summary: str) -> None:
         """Record a terminal failure before or after a collection worker claims the job."""
 
-        with psycopg.connect(self._dsn) as connection:
+        with self._connect() as connection:
             connection.execute(
                 """
                 UPDATE connection_collection_job
@@ -3944,7 +3966,7 @@ class PostgresInventoryRepository:
             )
 
     def complete_connection_collection_job(self, job_id: str, result: dict[str, Any]) -> None:
-        with psycopg.connect(self._dsn) as connection:
+        with self._connect() as connection:
             connection.execute(
                 """
                 UPDATE connection_collection_job
@@ -3958,7 +3980,7 @@ class PostgresInventoryRepository:
     def record_connection_collection_failure(
         self, job_id: str, summary: str, *, max_attempts: int
     ) -> bool:
-        with psycopg.connect(self._dsn) as connection:
+        with self._connect() as connection:
             row = connection.execute(
                 """
                 UPDATE connection_collection_job
@@ -3976,25 +3998,26 @@ class PostgresInventoryRepository:
     def connection_collection_status(
         self, tenant_id: str, connection_id: str, *, collection_kind: str
     ) -> dict[str, Any]:
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
-            connection.execute(
-                """
-                UPDATE connection_collection_job
-                SET state = 'failed', completed_at = now(), lease_expires_at = NULL,
-                    error_summary = CASE
-                      WHEN state = 'queued' THEN 'Collection dispatch timed out.'
-                      ELSE 'Collection worker lease expired.'
-                    END
-                WHERE tenant_id = %s::uuid AND connection_id = %s::uuid
-                  AND collection_kind = %s
-                  AND collection_kind <> 'github_source'
-                  AND (
-                    (state = 'running' AND lease_expires_at < now())
-                    OR (state = 'queued' AND created_at < now() - interval '30 minutes')
-                  )
-                """,
-                (tenant_id, connection_id, collection_kind),
-            )
+        with self._connect(row_factory=dict_row) as connection:
+            if not self._read_only:
+                connection.execute(
+                    """
+                    UPDATE connection_collection_job
+                    SET state = 'failed', completed_at = now(), lease_expires_at = NULL,
+                        error_summary = CASE
+                          WHEN state = 'queued' THEN 'Collection dispatch timed out.'
+                          ELSE 'Collection worker lease expired.'
+                        END
+                    WHERE tenant_id = %s::uuid AND connection_id = %s::uuid
+                      AND collection_kind = %s
+                      AND collection_kind <> 'github_source'
+                      AND (
+                        (state = 'running' AND lease_expires_at < now())
+                        OR (state = 'queued' AND created_at < now() - interval '30 minutes')
+                      )
+                    """,
+                    (tenant_id, connection_id, collection_kind),
+                )
             active = connection.execute(
                 """
                 SELECT id, result, available_at, updated_at, continuation_count, state
@@ -4049,7 +4072,7 @@ class PostgresInventoryRepository:
     ) -> dict[str, Any]:
         """Queue one active scanner import for an existing tenant workload."""
 
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             with connection.transaction():
                 row = self._create_vulnerability_import_job(
                     connection,
@@ -4146,7 +4169,7 @@ class PostgresInventoryRepository:
         idempotency_key: str,
         request_hash: str,
     ) -> dict[str, Any] | None:
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             return self._gateway_vulnerability_import_action(
                 connection,
                 tenant_id,
@@ -4169,7 +4192,7 @@ class PostgresInventoryRepository:
     ) -> tuple[dict[str, Any], bool]:
         """Commit the native durable job and gateway audit in one transaction."""
 
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             with connection.transaction():
                 connection.execute(
                     "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
@@ -4215,7 +4238,7 @@ class PostgresInventoryRepository:
     ) -> dict[str, Any] | None:
         """Resolve a CI identity through one healthy GitHub connection and selected repository."""
 
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             row = connection.execute(
                 """
                 SELECT c.tenant_id, c.id AS connection_id,
@@ -4244,7 +4267,7 @@ class PostgresInventoryRepository:
     def resolve_workload_by_image_digest(self, tenant_id: str, image_digest: str) -> dict[str, Any]:
         """Resolve one independently observed workload from an immutable image digest."""
 
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             rows = connection.execute(
                 """
                 SELECT DISTINCT a.id, a.natural_key, aa.display_name
@@ -4301,7 +4324,7 @@ class PostgresInventoryRepository:
     ) -> tuple[dict[str, Any], bool]:
         """Create an idempotent short-lived upload reservation for a trusted workflow run."""
 
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             with connection.transaction():
                 connection.execute(
                     """
@@ -4398,7 +4421,7 @@ class PostgresInventoryRepository:
     ) -> tuple[dict[str, Any], bool]:
         """Atomically move a verified staged upload into the durable worker queue."""
 
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             with connection.transaction():
                 row = connection.execute(
                     """
@@ -4466,7 +4489,7 @@ class PostgresInventoryRepository:
     ) -> dict[str, Any] | None:
         """Return a claim-scoped upload reservation without exposing it to another run."""
 
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             row = connection.execute(
                 """
                 SELECT id, state, target_asset_id, staging_expires_at,
@@ -4497,7 +4520,7 @@ class PostgresInventoryRepository:
     def claim_vulnerability_import_job(
         self, job_id: str, *, lease_seconds: int
     ) -> dict[str, Any] | None:
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             row = connection.execute(
                 """
                 UPDATE vulnerability_import_job
@@ -4516,7 +4539,7 @@ class PostgresInventoryRepository:
         return None if row is None else dict(row)
 
     def set_vulnerability_import_call_id(self, job_id: str, call_id: str) -> None:
-        with psycopg.connect(self._dsn) as connection:
+        with self._connect() as connection:
             connection.execute(
                 """
                 UPDATE vulnerability_import_job SET modal_call_id = %s
@@ -4526,7 +4549,7 @@ class PostgresInventoryRepository:
             )
 
     def fail_vulnerability_import_job(self, job_id: str, summary: str) -> None:
-        with psycopg.connect(self._dsn) as connection:
+        with self._connect() as connection:
             connection.execute(
                 """
                 UPDATE vulnerability_import_job
@@ -4538,7 +4561,7 @@ class PostgresInventoryRepository:
             )
 
     def complete_vulnerability_import_job(self, job_id: str, result: dict[str, Any]) -> None:
-        with psycopg.connect(self._dsn) as connection:
+        with self._connect() as connection:
             connection.execute(
                 """
                 UPDATE vulnerability_import_job
@@ -4553,7 +4576,7 @@ class PostgresInventoryRepository:
     def record_vulnerability_import_failure(
         self, job_id: str, summary: str, *, max_attempts: int
     ) -> bool:
-        with psycopg.connect(self._dsn) as connection:
+        with self._connect() as connection:
             row = connection.execute(
                 """
                 UPDATE vulnerability_import_job
@@ -4575,7 +4598,7 @@ class PostgresInventoryRepository:
     def vulnerability_import_status(self, tenant_id: str, job_id: str) -> dict[str, Any] | None:
         """Return a tenant-scoped job status without exposing object-storage identifiers."""
 
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             row = connection.execute(
                 """
                 SELECT id, target_asset_id, state, attempt_count, result,
@@ -4600,7 +4623,7 @@ class PostgresInventoryRepository:
         coverage_plan: list[dict[str, Any]],
         configuration: dict[str, Any],
     ) -> dict[str, Any]:
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             try:
                 connection.execute(
                     """
@@ -4644,7 +4667,7 @@ class PostgresInventoryRepository:
         if provider not in {"github", "azure_repos"}:
             raise ValueError("unsupported repository onboarding provider")
 
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             row = connection.execute(
                 """
                 INSERT INTO connection_onboarding_workflow
@@ -4681,7 +4704,7 @@ class PostgresInventoryRepository:
     def fail_connection_onboarding(
         self, tenant_id: str, workflow_id: str, *, return_state_sha256: str
     ) -> None:
-        with psycopg.connect(self._dsn) as connection:
+        with self._connect() as connection:
             connection.execute(
                 """
                 UPDATE connection_onboarding_workflow
@@ -4698,7 +4721,7 @@ class PostgresInventoryRepository:
     ) -> dict[str, Any] | None:
         """The verified capability resolves the original tenant, never browser state."""
 
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             row = connection.execute(
                 """
                 UPDATE connection_onboarding_workflow
@@ -4715,7 +4738,7 @@ class PostgresInventoryRepository:
         return None if row is None else dict(row)
 
     def get_connection_onboarding(self, tenant_id: str, workflow_id: str) -> dict[str, Any] | None:
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             row = connection.execute(
                 """
                 SELECT id, provider, management_source, connection_id,
@@ -4729,7 +4752,7 @@ class PostgresInventoryRepository:
         return None if row is None else dict(row)
 
     def list_connection_onboarding(self, tenant_id: str) -> list[dict[str, Any]]:
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             rows = connection.execute(
                 """
                 SELECT id, provider, management_source, connection_id,
@@ -4744,7 +4767,7 @@ class PostgresInventoryRepository:
         return [dict(row) for row in rows]
 
     def list_connections(self, tenant_id: str) -> list[dict[str, Any]]:
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             rows = connection.execute(
                 """
                 SELECT c.id, c.provider, c.display_name, c.lifecycle_state, c.health_state,
@@ -4783,7 +4806,7 @@ class PostgresInventoryRepository:
 
         if not 1 <= limit <= 100 or not 0 <= offset <= 100000:
             raise ValueError("invalid connection summary page")
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             rows = connection.execute(
                 """
                 SELECT id, provider, display_name, lifecycle_state, health_state,
@@ -4800,7 +4823,7 @@ class PostgresInventoryRepository:
     def get_connection_summary(self, tenant_id: str, connection_id: str) -> dict[str, Any] | None:
         """Select only the non-sensitive connection fields exposed to capabilities."""
 
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             row = connection.execute(
                 """
                 SELECT id, provider, display_name, lifecycle_state, health_state,
@@ -4819,7 +4842,7 @@ class PostgresInventoryRepository:
 
         if not 1 <= limit <= 100:
             raise ValueError("connection dependency limit must be between 1 and 100")
-        with psycopg.connect(self._dsn) as connection:
+        with self._connect() as connection:
             rows = connection.execute(
                 """
                 SELECT id
@@ -4840,7 +4863,7 @@ class PostgresInventoryRepository:
 
         if not 1 <= limit <= 500:
             raise ValueError("connection maintenance limit must be between 1 and 500")
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             rows = connection.execute(
                 """
                 SELECT tenant_id, id AS connection_id, provider, health_state
@@ -4864,7 +4887,7 @@ class PostgresInventoryRepository:
         ]
 
     def get_connection(self, tenant_id: str, connection_id: str) -> dict[str, Any] | None:
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             row = connection.execute(
                 """
                 SELECT c.id, c.provider, c.display_name, c.lifecycle_state, c.health_state,
@@ -4900,7 +4923,7 @@ class PostgresInventoryRepository:
     ) -> dict[str, Any] | None:
         """Return internal validation material; callers must never serialize this row."""
 
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             row = connection.execute(
                 """
                 SELECT c.id, c.provider, c.display_name, c.lifecycle_state,
@@ -4936,7 +4959,7 @@ class PostgresInventoryRepository:
         connection_id: str,
         validation: dict[str, Any],
     ) -> dict[str, Any] | None:
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             with connection.transaction():
                 exists = connection.execute(
                     """
@@ -4991,7 +5014,7 @@ class PostgresInventoryRepository:
     ) -> dict[str, Any] | None:
         """Record launch intent without retaining the S3 URL, object key, or external ID."""
 
-        with psycopg.connect(self._dsn) as connection:
+        with self._connect() as connection:
             row = connection.execute(
                 """
                 UPDATE provider_connection
@@ -5019,7 +5042,7 @@ class PostgresInventoryRepository:
     ) -> dict[str, Any] | None:
         """Record Azure setup and only the hash of its one-time capability."""
 
-        with psycopg.connect(self._dsn) as connection:
+        with self._connect() as connection:
             row = connection.execute(
                 """
                 UPDATE provider_connection
@@ -5062,7 +5085,7 @@ class PostgresInventoryRepository:
     ) -> dict[str, Any] | None:
         """Bind the selected subscriptions and consume the setup completion capability."""
 
-        with psycopg.connect(self._dsn) as connection:
+        with self._connect() as connection:
             row = connection.execute(
                 """
                 UPDATE provider_connection
@@ -5116,7 +5139,7 @@ class PostgresInventoryRepository:
     ) -> dict[str, Any] | None:
         """Record only the hash and expiry for one tenant-admin consent launch."""
 
-        with psycopg.connect(self._dsn) as connection:
+        with self._connect() as connection:
             row = connection.execute(
                 """
                 UPDATE provider_connection
@@ -5148,7 +5171,7 @@ class PostgresInventoryRepository:
     ) -> bool:
         """Consume a rejected or failed consent state without persisting provider error text."""
 
-        with psycopg.connect(self._dsn) as connection:
+        with self._connect() as connection:
             row = connection.execute(
                 """
                 UPDATE provider_connection
@@ -5185,7 +5208,7 @@ class PostgresInventoryRepository:
     ) -> dict[str, Any] | None:
         """Bind the verified Entra tenant and atomically consume one-time consent state."""
 
-        with psycopg.connect(self._dsn) as connection:
+        with self._connect() as connection:
             row = connection.execute(
                 """
                 UPDATE provider_connection
@@ -5232,7 +5255,7 @@ class PostgresInventoryRepository:
     ) -> dict[str, Any] | None:
         """Record admin authorization intent; validation proves delegation independently."""
 
-        with psycopg.connect(self._dsn) as connection:
+        with self._connect() as connection:
             row = connection.execute(
                 """
                 UPDATE provider_connection
@@ -5270,7 +5293,7 @@ class PostgresInventoryRepository:
     ) -> dict[str, Any] | None:
         """Record a GCP setup artifact and only the completion-token hash."""
 
-        with psycopg.connect(self._dsn) as connection:
+        with self._connect() as connection:
             row = connection.execute(
                 """
                 UPDATE provider_connection
@@ -5312,7 +5335,7 @@ class PostgresInventoryRepository:
     ) -> dict[str, Any] | None:
         """Bind selected GCP projects and consume the setup completion capability."""
 
-        with psycopg.connect(self._dsn) as connection:
+        with self._connect() as connection:
             row = connection.execute(
                 """
                 UPDATE provider_connection
@@ -5360,7 +5383,7 @@ class PostgresInventoryRepository:
     ) -> dict[str, Any] | None:
         """Record only the hash of the one-time GitHub installation state."""
 
-        with psycopg.connect(self._dsn) as connection:
+        with self._connect() as connection:
             row = connection.execute(
                 """
                 UPDATE provider_connection
@@ -5393,7 +5416,7 @@ class PostgresInventoryRepository:
     ) -> dict[str, Any] | None:
         """Consume install state and stage short-lived OAuth/PKCE verifier state."""
 
-        with psycopg.connect(self._dsn) as connection:
+        with self._connect() as connection:
             row = connection.execute(
                 """
                 UPDATE provider_connection
@@ -5458,7 +5481,7 @@ class PostgresInventoryRepository:
             "repositories": repositories,
             "installer": installer,
         }
-        with psycopg.connect(self._dsn) as connection:
+        with self._connect() as connection:
             row = connection.execute(
                 """
                 UPDATE provider_connection
@@ -5506,7 +5529,7 @@ class PostgresInventoryRepository:
             "created_at": oauth["created_at"],
             "oauth_expires_at": oauth["expires_at"],
         }
-        with psycopg.connect(self._dsn) as connection:
+        with self._connect() as connection:
             row = connection.execute(
                 """
                 UPDATE provider_connection
@@ -5556,7 +5579,7 @@ class PostgresInventoryRepository:
             "authorized_at": authorized_at.isoformat(),
             "selection_expires_at": expires_at.isoformat(),
         }
-        with psycopg.connect(self._dsn) as connection:
+        with self._connect() as connection:
             row = connection.execute(
                 """
                 UPDATE provider_connection
@@ -5600,7 +5623,7 @@ class PostgresInventoryRepository:
             "status": "completed",
             "completed_at": completed_at.isoformat(),
         }
-        with psycopg.connect(self._dsn) as connection:
+        with self._connect() as connection:
             row = connection.execute(
                 """
                 UPDATE provider_connection
@@ -5636,7 +5659,7 @@ class PostgresInventoryRepository:
     def disable_connection(self, tenant_id: str, connection_id: str) -> dict[str, Any] | None:
         """Serialize disable with every durable queue using the connection row lock."""
 
-        with psycopg.connect(self._dsn) as connection:
+        with self._connect() as connection:
             with connection.transaction():
                 target = connection.execute(
                     """
@@ -5678,7 +5701,7 @@ class PostgresInventoryRepository:
     def delete_connection(self, tenant_id: str, connection_id: str) -> str:
         """Delete only disabled configuration; collected evidence remains untouched."""
 
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             row = connection.execute(
                 """
                 SELECT lifecycle_state FROM provider_connection
@@ -5750,7 +5773,7 @@ class PostgresInventoryRepository:
         """
         lifecycle_filter = lifecycle or None
         kinds_filter = list(kinds) if kinds else None
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             rows = connection.execute(
                 query,
                 (
@@ -5783,7 +5806,7 @@ class PostgresInventoryRepository:
     ) -> int:
         lifecycle_filter = lifecycle or None
         kinds_filter = list(kinds) if kinds else None
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             row = connection.execute(
                 f"""
                 SELECT count(*) AS count
@@ -5832,7 +5855,7 @@ class PostgresInventoryRepository:
         return int(row["count"])
 
     def get_asset(self, tenant_id: str, asset_id: str) -> dict[str, Any] | None:
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             asset = connection.execute(
                 "SELECT * FROM asset WHERE tenant_id = %s::uuid AND id = %s::uuid",
                 (tenant_id, asset_id),
@@ -5873,7 +5896,7 @@ class PostgresInventoryRepository:
         return result
 
     def summary(self, tenant_id: str) -> dict[str, Any]:
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             by_kind = connection.execute(
                 """
                 SELECT kind, count(*) AS count
@@ -5899,7 +5922,7 @@ class PostgresInventoryRepository:
         }
 
     def latest_coverage(self, tenant_id: str) -> list[dict[str, Any]]:
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             rows = connection.execute(
                 """
                 SELECT DISTINCT ON (connector_id, connection_id, plane, scope)
@@ -5924,7 +5947,7 @@ class PostgresInventoryRepository:
     ) -> dict[str, Any] | None:
         if status not in {"approved", "unreviewed", "unwanted"}:
             raise ValueError("unsupported governance status")
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             row = connection.execute(
                 """
                 UPDATE asset
@@ -5958,7 +5981,7 @@ class PostgresInventoryRepository:
                 ensure_ascii=False,
             ).encode()
         ).hexdigest()
-        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+        with self._connect(row_factory=dict_row) as connection:
             with connection.transaction():
                 connection.execute(
                     "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",

@@ -1,0 +1,97 @@
+name: Migrate Modal workspace
+run-name: Migrate Denali ${{ inputs.environment }} to ${{ inputs.destination }} ${{ inputs.migration_run_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Exact reviewed current main or reviewed dev promotion SHA
+        required: true
+        type: string
+      environment:
+        description: Development must be accepted before production
+        required: true
+        type: choice
+        default: development
+        options: [development, production]
+      destination:
+        description: New owner (select old workspace for a separately reviewed reverse handoff)
+        required: true
+        type: choice
+        default: transilience-dev
+        options: [transilience-dev, transilience]
+      migration_run_id:
+        description: New UUID; UI acceptance status is bound to this transaction and SHA
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  statuses: read
+  actions: read
+
+# Serialize project-policy edits across both environments. The job also takes
+# the normal environment release lock. Never cancel the recovery window.
+concurrency:
+  group: denali-modal-workspace-handoff
+  cancel-in-progress: false
+
+jobs:
+  handoff:
+    if: (inputs.environment == 'production' && github.ref == 'refs/heads/main') || (inputs.environment == 'development' && github.ref == 'refs/heads/dev')
+    environment: ${{ inputs.environment == 'production' && 'production' || 'denali-dev' }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: denali-modal-${{ inputs.environment }}
+      cancel-in-progress: false
+    timeout-minutes: 100
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+      # Separately scoped administration authority; workflow token is read-only.
+      DENALI_MIGRATION_GITHUB_TOKEN: ${{ secrets.DENALI_MIGRATION_GITHUB_TOKEN }}
+      DENALI_MIGRATION_VERCEL_TOKEN: ${{ secrets.DENALI_MIGRATION_VERCEL_TOKEN }}
+      DENALI_MIGRATION_VERCEL_PROJECT_ID: ${{ vars.DENALI_MIGRATION_VERCEL_PROJECT_ID }}
+      DENALI_MIGRATION_VERCEL_TEAM_ID: ${{ vars.DENALI_MIGRATION_VERCEL_TEAM_ID }}
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+      DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_ID: ${{ secrets.DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_ID }}
+      DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_SECRET: ${{ secrets.DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_SECRET }}
+      DENALI_MODAL_API_PROXY_KEY: ${{ secrets.DENALI_MODAL_API_PROXY_KEY }}
+      DENALI_MODAL_API_PROXY_SECRET: ${{ secrets.DENALI_MODAL_API_PROXY_SECRET }}
+      DENALI_TRANSILIENCE_DEV_API_PROXY_KEY: ${{ secrets.DENALI_TRANSILIENCE_DEV_API_PROXY_KEY }}
+      DENALI_TRANSILIENCE_DEV_API_PROXY_SECRET: ${{ secrets.DENALI_TRANSILIENCE_DEV_API_PROXY_SECRET }}
+      DENALI_MODAL_SHARED_CONNECTIONS_ORIGIN: ${{ vars.DENALI_MODAL_SHARED_CONNECTIONS_ORIGIN }}
+      DENALI_PLATFORM_ALLOWED_CLERK_ORG_IDS: ${{ vars.DENALI_PLATFORM_ALLOWED_CLERK_ORG_IDS }}
+      DENALI_ENABLE_SHARED_JIRA_READS: ${{ vars.DENALI_ENABLE_SHARED_JIRA_READS || 'false' }}
+      DENALI_PLATFORM_GOOGLE_WORKSPACE_ENABLED: ${{ vars.DENALI_PLATFORM_GOOGLE_WORKSPACE_ENABLED || 'false' }}
+      DENALI_NATIVE_CONNECTION_SETTINGS_PUBLISH_ENABLED: ${{ vars.DENALI_NATIVE_CONNECTION_SETTINGS_PUBLISH_ENABLED || 'false' }}
+      DENALI_NATIVE_CONNECTION_SETTINGS_SOURCE: ${{ vars.DENALI_NATIVE_CONNECTION_SETTINGS_SOURCE || 'database' }}
+      DENALI_NATIVE_CONNECTION_SETTINGS_ALLOWED_CLERK_ORG_IDS: ${{ vars.DENALI_NATIVE_CONNECTION_SETTINGS_ALLOWED_CLERK_ORG_IDS }}
+      DENALI_NATIVE_CONNECTION_SETTINGS_ALLOWED_CONNECTION_IDS: ${{ vars.DENALI_NATIVE_CONNECTION_SETTINGS_ALLOWED_CONNECTION_IDS }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.expected_sha }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -e '.[api,aws,azure,gcp,github,hosted,dev]'
+      - name: Guarded handoff with automatic pre-activation recovery
+        env:
+          HANDOFF_ENVIRONMENT: ${{ inputs.environment }}
+          HANDOFF_REVISION: ${{ inputs.expected_sha }}
+          HANDOFF_DESTINATION: ${{ inputs.destination }}
+          HANDOFF_RUN_ID: ${{ inputs.migration_run_id }}
+        run: >-
+          python scripts/activate_modal_workspace.py --apply
+          --environment "$HANDOFF_ENVIRONMENT" --expected-sha "$HANDOFF_REVISION"
+          --destination "$HANDOFF_DESTINATION" --migration-run-id "$HANDOFF_RUN_ID"
+      - name: Retain sanitized handoff evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: denali-workspace-handoff-${{ github.run_id }}
+          path: ${{ runner.temp }}/denali-handoff-*.json
+          retention-days: 7
+          if-no-files-found: ignore

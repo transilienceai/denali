@@ -52,6 +52,7 @@ if [[ "$*" == "token info"* ]]; then
   printf 'Token: ak-synthetic-sensitive-metadata\nWorkspace: %s (%s)\n' "$workspace" "$workspace_id"
   exit 0
 fi
+if [[ "$*" == "app list"* ]]; then printf '[]\n'; exit 0; fi
 printf 'modal %s\n' "$*" >>"${FAKE_CALL_LOG}"
 printf 'schema-preparation %s %s\n' "$*" \
   "${DENALI_DEPLOYMENT_PREPARE_SOURCE_SCHEMA:-unset}" >>"${FAKE_CALL_LOG}"
@@ -91,6 +92,8 @@ exec "${FAKE_PYTHON}" "$@"
         "DENALI_MODAL_API_PROXY_SECRET": "ws-synthetic-deploy-test",
         "MODAL_TOKEN_ID": "ak-synthetic-service-user-test",
         "MODAL_TOKEN_SECRET": "as-synthetic-service-user-test",
+        "DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_ID": "ak-synthetic-destination-service-test",
+        "DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_SECRET": "as-synthetic-destination-service-test",
         "FAKE_GIT_STATUS": "",
         "FAKE_HEAD_SHA": SHA,
         "FAKE_REPOSITORY_ROOT": str(SCRIPT.parents[1]),
@@ -230,14 +233,14 @@ def test_destination_development_stages_with_exact_environment_and_profile(tmp_p
 def test_development_activation_and_wrong_actual_workspace_fail_before_modal_actions(tmp_path):
     result = _run(tmp_path, "--workspace", "transilience-dev", "--execution-mode", "active")
     assert result.returncode == 2
-    assert "activation is blocked" in result.stderr
+    assert "reviewed database fingerprint" in result.stderr
     assert not (tmp_path / "calls.log").exists()
 
 
 def test_development_actual_credential_workspace_is_verified(tmp_path):
     result = _run(tmp_path, FAKE_MODAL_WORKSPACE="transilience-dev")
     assert result.returncode == 1
-    assert "authenticated Modal workspace could not be verified" in result.stderr
+    assert "Deployment ownership proof failed" in result.stderr
     assert "ak-synthetic-sensitive-metadata" not in result.stdout + result.stderr
     assert not (tmp_path / "calls.log").exists()
 
@@ -259,7 +262,8 @@ def test_explicit_pinned_development_source_preparation_runs_only_schema_migrati
         "modal_app.py::migrate_database true"
     ) in calls
     assert (
-        "schema-preparation deploy --profile transilience --env denali-dev modal_app.py false"
+        "schema-preparation deploy --profile transilience --env denali-dev modal_app.py "
+        f"--tag denali-standby-{SHA} false"
     ) in calls
 
 
