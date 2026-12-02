@@ -881,6 +881,36 @@ def migration_handoff_snapshot() -> dict:
 
 
 @app.function(
+    image=image, secrets=runtime_secrets, timeout=25, retries=0, **_region_options(),
+)
+def migration_expired_runtime_manifest(source_pin: dict) -> dict:
+    """Private read-only discovery; no jobs are expired, retried or dispatched."""
+    from denali.deployment_job_maintenance import expired_runtime_manifest
+
+    return expired_runtime_manifest(source_pin)
+
+
+@app.function(
+    image=image, secrets=runtime_secrets, timeout=25, retries=0, **_region_options(),
+)
+def migration_expire_runtime_jobs(manifest: dict, source_pin: dict) -> dict:
+    """Protected controller only, after source draining and zero-input proof."""
+    from denali.deployment_job_maintenance import expire_runtime_manifest
+
+    return expire_runtime_manifest(manifest, source_pin)
+
+
+@app.function(
+    image=image, secrets=runtime_secrets, timeout=25, retries=0, **_region_options(),
+)
+def migration_reconcile_runtime_jobs(manifest: dict, source_pin: dict) -> dict:
+    """Read exact prior claim metadata after a confirmed or ambiguous expiry."""
+    from denali.deployment_job_maintenance import reconcile_runtime_manifest
+
+    return reconcile_runtime_manifest(manifest, source_pin)
+
+
+@app.function(
     image=image,
     secrets=runtime_secrets,
     timeout=600,

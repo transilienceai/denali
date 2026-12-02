@@ -2,8 +2,10 @@
 """Protected, single-owner Modal handoff with a read-only UI canary and timed recovery.
 
 Plan is the default. Effects are available only inside the dedicated protected workflow,
-from its exact reviewed checkout. No connection, provider permission or job mutation is
-part of this protocol. A local checkpoint or a UI receipt never establishes ownership.
+from its exact reviewed checkout. Only an exact preflight manifest of hard-expired
+AWS runtime jobs may be terminalized after source drain; no connection, permission,
+evidence, checkpoint, retry or dispatch is changed. A local checkpoint or a UI
+receipt never establishes ownership.
 """
 
 from __future__ import annotations
@@ -1043,6 +1045,66 @@ except Exception:
         )
         return checked_snapshot(value, self.settings, workspace, modes, frozen=frozen)
 
+    def runtime_maintenance_pin(self, fingerprint):
+        target = deployment_target(self.settings.environment, self.settings.source)
+        return {
+            "workspace": self.settings.source, "environment": target["modal_environment"],
+            "app": target["app"], "revision": self.settings.expected_sha,
+            "database_fingerprint": fingerprint,
+        }
+
+    def runtime_maintenance_call(self, function, pin, manifest=None):
+        target = deployment_target(self.settings.environment, self.settings.source)
+        if function not in {
+            "migration_expired_runtime_manifest", "migration_expire_runtime_jobs",
+            "migration_reconcile_runtime_jobs",
+        }:
+            raise HandoffFailure("unsupported private runtime maintenance function")
+        program = """
+import json, sys, modal
+try:
+    function = modal.Function.from_name(sys.argv[1], sys.argv[3], environment_name=sys.argv[2])
+    pin, manifest = json.loads(sys.argv[4]), json.loads(sys.argv[5])
+    value = function.remote(pin) if manifest is None else function.remote(manifest, pin)
+    print(json.dumps(value, separators=(',',':')))
+except Exception:
+    raise SystemExit('private runtime maintenance unconfirmed') from None
+"""
+        try:
+            return self.access.call(self.settings.source, [
+                program, target["app"], target["modal_environment"], function,
+                json.dumps(pin, sort_keys=True), json.dumps(manifest, sort_keys=True),
+            ], python=True)
+        except Exception:
+            raise UnconfirmedOperation("private runtime maintenance is unconfirmed") from None
+
+    def expired_runtime_manifest(self, fingerprint):
+        from denali.deployment_job_maintenance import MaintenanceFailure, validate_manifest
+
+        pin = self.runtime_maintenance_pin(fingerprint)
+        value = self.runtime_maintenance_call("migration_expired_runtime_manifest", pin)
+        try:
+            return validate_manifest(value, pin)
+        except MaintenanceFailure:
+            raise HandoffFailure("server-derived expired runtime manifest is invalid") from None
+
+    def expire_runtime_jobs(self, manifest):
+        pin = self.runtime_maintenance_pin(manifest["source"]["database_fingerprint"])
+        value = self.runtime_maintenance_call("migration_expire_runtime_jobs", pin, manifest)
+        if value != {"version": 1, "source": pin,
+                     "expired_ids": [row["id"] for row in manifest["items"]]}:
+            raise UnconfirmedOperation("private runtime expiry acknowledgement differs")
+
+    def reconcile_runtime_jobs(self, manifest):
+        pin = self.runtime_maintenance_pin(manifest["source"]["database_fingerprint"])
+        value = self.runtime_maintenance_call("migration_reconcile_runtime_jobs", pin, manifest)
+        if not isinstance(value, dict) or value not in [
+            {"version": 1, "source": pin, "ids": [row["id"] for row in manifest["items"]],
+             "state": state} for state in ("expired", "unchanged", "conflict")
+        ]:
+            raise HandoffFailure("private runtime expiry reconciliation differs")
+        return value
+
     def provider_probe_manifest(self, workspace):
         target = deployment_target(self.settings.environment, workspace)
         program = """
@@ -1420,6 +1482,7 @@ except Exception:
             "original_vercel_policy",
             "temporary_vercel_policy",
             "original_team_policy",
+            "expired_runtime_manifest",
         }
         for key, value in values.items():
             if (
@@ -1480,6 +1543,9 @@ class Handoff:
         self.frozen = None
         self.fingerprint = None
         self.provider_receipt = None
+        self.expired_manifest = None
+        self.expiry_pending = False
+        self.expiry_settled = False
         self.maintenance = False
         self.target_canary_attempted = False
         self.target_active_attempted = False
@@ -1552,6 +1618,12 @@ class Handoff:
             raise HandoffFailure("protected database pin does not match the source baseline")
         target = o.snapshot(s.destination, {"standby"})
         unchanged(before, target)
+        self.expired_manifest = o.expired_runtime_manifest(self.fingerprint)
+        if self.expired_manifest["items"] and mode != "active":
+            raise HandoffFailure("expired runtime maintenance requires an active original owner")
+        o.checkpoint("expired_runtime_manifest_prepared", {
+            "expired_runtime_manifest": self.expired_manifest,
+        })
         # A reviewed standby's entire no-execution history is independently checked.
         o.access.standby(s.destination, o.app(s.destination), self.fingerprint)
         o.ingress(s.source, mode)
@@ -1659,6 +1731,11 @@ class Handoff:
                 state = o.snapshot(s.source, {drain_mode})
                 unchanged(before, state)
                 zero, _ = o.inputs_zero(s.source)
+                if zero and self.expired_manifest["items"] and not self.expiry_settled:
+                    self.expire_source_runtime_jobs()
+                    # Readiness and full evidence must be observed AFTER explicit
+                    # terminal maintenance, never interpreted from the old view.
+                    continue
                 if state["drain"].get("ready") is True and zero:
                     break
                 self.delay(10)
@@ -1778,6 +1855,11 @@ class Handoff:
             self.delay(25)
             if not o.settle_deployment():
                 raise HandoffFailure("earlier deployment is unresolved; recovery cannot race it")
+        if self.expiry_pending:
+            # A timed-out SDK call can still be queued/running. Do not reactivate
+            # producers until its tracked graph is idle and exact rows are read.
+            self.delay(25)
+            self.reconcile_source_runtime_jobs()
         if self.target_active_attempted:
             # A failed final deployment may already be active. Do not infer that
             # lack of a CLI confirmation means no cron/job/API work has started.
@@ -1796,6 +1878,35 @@ class Handoff:
             "original_owner_restored",
             {"automatic_recovery_confirmed": True, "execution_mode": self.original_mode},
         )
+
+    def reconcile_source_runtime_jobs(self):
+        o, s = self.operations, self.settings
+        if not o.inputs_zero(s.source)[0]:
+            raise HandoffFailure("runtime expiry execution is unresolved; source remains draining")
+        receipt = o.reconcile_runtime_jobs(self.expired_manifest)
+        if receipt["state"] == "conflict":
+            o.checkpoint("expired_runtime_jobs_require_operator", {
+                "expired_runtime_receipt": receipt,
+            })
+            raise HandoffFailure("runtime expiry conflicts; source must remain draining")
+        self.expiry_pending = False
+        o.checkpoint("expired_runtime_jobs_reconciled", {"expired_runtime_receipt": receipt})
+        return receipt["state"]
+
+    def expire_source_runtime_jobs(self):
+        o = self.operations
+        self.ensure_decision_time(reserve=120)
+        self.expiry_pending = True
+        try:
+            o.expire_runtime_jobs(self.expired_manifest)
+        except Exception:
+            # Never repeat a write whose acknowledgement was lost. A bounded
+            # wait precedes independent graph and database readback.
+            self.delay(25)
+        state = self.reconcile_source_runtime_jobs()
+        if state != "expired":
+            raise HandoffFailure("runtime expiry did not reconcile; no write retry is permitted")
+        self.expiry_settled = True
 
 
 def main(arguments=None):
