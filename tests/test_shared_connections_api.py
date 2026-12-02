@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from denali.api.app import create_app
 from denali.api.auth import AuthContext, AuthenticationError
+from denali.integrations.shared_connections_client import SharedConnectionsError
 
 
 class FakeAuthenticator:
@@ -31,8 +32,12 @@ class FakeRepository:
 
 
 class FakeSharedClient:
-    def __init__(self):
+    def __init__(self, allowed_org_ids=None):
         self.calls = []
+        self.allowed_org_ids = allowed_org_ids
+
+    def allows_org(self, clerk_org_id):
+        return self.allowed_org_ids is None or clerk_org_id in self.allowed_org_ids
 
     def request(self, method, path, *, clerk_org_id, payload=None, expect_text=False):
         self.calls.append((method, path, clerk_org_id, payload, expect_text))
@@ -59,6 +64,39 @@ def make_client(shared, repository=None):
             migrate_on_start=False,
         )
     )
+
+
+def test_shared_routes_are_hidden_from_non_pilot_orgs():
+    shared = FakeSharedClient(allowed_org_ids={"org_alpha"})
+    with make_client(shared) as client:
+        assert client.get(
+            "/v1/shared/connections", headers={"Authorization": "Bearer alpha-member"}
+        ).status_code == 200
+        assert client.get(
+            "/v1/shared/connections", headers={"Authorization": "Bearer beta-admin"}
+        ).status_code == 404
+        assert client.post(
+            "/v1/shared/connections/aws",
+            json={"account_id": "123456789012"},
+            headers={"Authorization": "Bearer beta-admin"},
+        ).status_code == 404
+    assert all(call[2] == "org_alpha" for call in shared.calls)
+
+
+def test_upstream_list_404_is_not_confused_with_non_pilot_fallback():
+    class MissingUpstreamList(FakeSharedClient):
+        def request(self, method, path, *, clerk_org_id, payload=None, expect_text=False):
+            raise SharedConnectionsError(404)
+
+    with make_client(MissingUpstreamList(allowed_org_ids={"org_alpha"})) as client:
+        pilot = client.get(
+            "/v1/shared/connections", headers={"Authorization": "Bearer alpha-admin"}
+        )
+        non_pilot = client.get(
+            "/v1/shared/connections", headers={"Authorization": "Bearer beta-admin"}
+        )
+    assert pilot.status_code == 502
+    assert non_pilot.status_code == 404
 
 
 def test_admin_creation_uses_server_resolved_clerk_org_not_client_input():

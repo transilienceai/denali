@@ -1,6 +1,7 @@
-# Shared AWS connections: Denali development pilot
+# Shared AWS connections: Denali pilot and production rollout
 
-This is an **opt-in shared-service pilot**, not a replacement for Denali's AWS
+This began as an **opt-in shared-service pilot** and is the default path for **new AWS onboarding**
+only in an explicitly entitled production pilot org. It does not replace Denali's existing AWS
 role or scanning path. The shared registry identifies an AWS account by Clerk org,
 partition, and account ID. It marks Denali's own validated connection as
 `legacy_validated`; other apps see `requires_shared_setup` until a separate
@@ -27,18 +28,12 @@ Denali **development** Modal environment with:
 
 The isolated platform API, Denali machine authentication, pilot-org isolation,
 CloudFormation role, live validation, signed-in staging Connections panel, and
-bounded AWS read were verified on 2026-09-24. The role was created only in the
-`transilience-dev` AWS account. The reviewed **Use in Denali** path reached
-`denali-dev` through its protected deployment. For the `tran-test` organization,
-the shared connection was attached, Denali validation passed in `us-east-1`,
-and collection recorded complete coverage for the four Bedrock agent and
-guardrail planes. A later live M2M probe returned 403 for another organization's
-registry and template requests. The old Denali-only role connection remains
-separate and unhealthy; it was not changed.
+bounded AWS read were verified on 2026-09-24. The new **Use in Denali** flow
+below still requires PR review, development deployment, and hosted acceptance.
 
-For legacy-metadata snapshots, run `sync_shared_aws_connections` with an exact
-Clerk `org_...` ID in the `denali-dev` Modal environment. The function reads
-that org's complete AWS connection
+Run `sync_shared_aws_connections` with an exact Clerk `org_...` ID in the
+`denali-dev` Modal environment after the PR is reviewed and deployed through the
+normal `dev` workflow. The function reads that org's complete AWS connection
 set from Denali Neon and sends at most 100 sanitized entries to the platform.
 An empty set intentionally tombstones earlier entries for that org; an unknown
 org or truncated set fails before sending. Repeat after create, validation,
@@ -81,14 +76,13 @@ proof of completed collection; use **Collect AWS evidence** and inspect its
 separate collection status and coverage. Disable/delete Denali's local use
 separately from the platform's global connection lifecycle.
 
-The isolated one-off
+Before the Denali backend PR is reviewed and deployed, the isolated one-off
 `scripts/verify_shared_aws_dev.py` Modal runner can exercise the same lease and
 read implementation against the pilot binding. It mounts only the existing
 Denali development core Secret and a public origin configuration object; it
 does not replace the shared `denali-dev` API.
-Before the role was created, the runner returned `lease_status: 409`. After
-validation became healthy, it returned `read_state: passed` for `us-east-1`,
-with only the bounded read summary and no AWS identifiers or credentials.
+The pilot role exists and its successful bounded read returns only a pass state
+and sample count; no temporary credentials or agent identifiers are returned.
 
 No additional Clerk key is required for this path beyond the existing Denali
 dev sender machine secret and platform dev receiver machine secret. Keep both
@@ -98,7 +92,59 @@ browser testing, while the backend's direct health endpoint remains separate.
 
 No production deployment, public `api.transilience.cloud` reverse proxy, MCP
 endpoint, automatic synchronization, or switch of existing Denali-owned roles
-is included in this dev pilot. The active shared connection has not been
-disabled or deleted just to test the lifecycle. Revocation and cross-org
-denial are covered by automated broker/registry tests; a hosted disable/delete
-acceptance should use a disposable binding so the working pilot is preserved.
+is included in this PR. The new Denali-use path is not accepted until its
+reviewed revision reaches `dev` and the signed-in staging flow completes
+attach -> Denali validation -> collection -> local disable/delete without
+cross-org access or credential exposure.
+
+## Production opt-in boundary
+
+Production code is dark by default. The bridge requires both a production
+Platform HTTPS origin and Denali's own production Clerk M2M sender secret. The
+key stays in Modal; neither value belongs in Vercel. Even when configured, the
+`DENALI_PLATFORM_ALLOWED_CLERK_ORG_IDS` deployment value
+defaults to **no organizations**. Set it only to reviewed, comma-separated
+Clerk production Organization IDs. The first pilot is `Transilience Prod`
+(`org_3K8emWY2vMAQDvm9UaMlZBnrjVt`). Do not use the development `tran-test`
+ID in production. Requests from any other org receive 404 before an M2M token
+or Platform request is made; the operator snapshot task and worker leases use
+the same allowlist. An invalid ID fails configuration instead of widening it.
+
+The org allowlist is a second boundary, not a substitute for the Platform's
+registered Denali machine and explicit org/app entitlement. Register and
+entitle only the pilot org in Platform production. The production Platform
+receiver and Denali sender are separate Clerk machines in the production
+instance; never copy either development secret. Deploy the bridge through the
+reviewed Denali `main` workflow, initially with the origin and sender key
+unset (a preprovisioned sender key alone also keeps the bridge dark). After
+smoke checks, retain the sender key in the Denali Modal Secret; add only the
+production origin and pilot allowlist to the Denali GitHub `production`
+environment variables, then rerun
+the protected workflow for the exact reviewed `main` SHA. The deployment-scoped
+configuration object mounts both public values into Modal; the sender key stays
+in the Denali core Modal Secret and is never placed in GitHub or Vercel. The
+deployment script rejects either value alone, a non-production Platform origin,
+or an org other than the reviewed `Transilience Prod` pilot.
+
+This does **not** migrate or alter any existing Denali connection. Legacy AWS
+continues to use its existing role and external ID. For an allowlisted org with a
+healthy Platform bridge, **Add connection** points to the shared AWS form. A
+separate **Other providers or Denali-managed AWS** action opens the native form;
+choosing native AWS there is explicit and does not reuse the role across apps.
+The shared path currently covers only `aws.bedrock_agents` in one selected
+Region; use the explicit Denali-managed path for other AWS evidence planes.
+For a non-allowlisted org (404), or while the bridge is deliberately dark
+(503), the original native onboarding remains the default. Once the bridge is
+configured, upstream or network failure displays an error and offers retry;
+it does not silently create a second native AWS connection. The native AWS API
+route stays available for existing clients and explicit compatibility use.
+Azure, Microsoft Entra,
+Google Cloud (GCP), Google Workspace, GitHub, and Azure Repos continue to use
+their existing integrations. The Platform currently brokers shared AWS and
+GitHub only; this Denali pilot exposes shared AWS only. A Denali admin must
+choose **Use in Denali** for a validated Platform AWS connection,
+which creates a new Denali connection record without replacing an existing
+record. Test the exact pilot org, a non-pilot org, legacy AWS validation and
+collection, and each other provider's connection listing before enabling the
+pilot. Do not claim production onboarding complete until hosted create,
+role setup, validation, attachment, collection, disable, and deletion pass.

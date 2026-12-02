@@ -4,6 +4,10 @@ This is the operator and coding-agent runbook for Denali's shared hosted develop
 Use it for Vercel previews, the stable development domain, authentication failures, Modal
 development deployment, and Neon development data. It does not authorize a production change.
 
+For preparing the Modal workspace move while preserving this isolated identity
+and database, use the [workspace migration runbook](modal-workspace-migration.md).
+Readiness staging does not change the live origin in the table below.
+
 ## Live environment contract
 
 | Boundary | Development value |
@@ -21,15 +25,29 @@ The request path remains browser -> Vercel -> same-origin `/api/*` rewrite -> Mo
 Neon. The browser must never call Modal or Neon directly. Development identity, application
 secrets, and data must never cross into production.
 
-Vercel receives only these two values for Preview and the custom `denali-dev` environment:
+Vercel requires these public values for Preview and the custom `denali-dev` environment:
 
 ```text
 VITE_CLERK_PUBLISHABLE_KEY=<matching Clerk development pk_test_... key>
 MODAL_API_ORIGIN=https://transilience-denali-dev--denali-dev-api.modal.run
 ```
 
+Authenticated Modal ingress additionally requires an isolated development
+`DENALI_MODAL_API_PROXY_KEY` / `DENALI_MODAL_API_PROXY_SECRET` pair in Vercel's
+Preview/custom-development target and in the protected `denali-dev` GitHub
+environment. These are server-only transport credentials, never `VITE_*`
+variables. Do not use the production pair in Preview. Provision the matching
+pair before deploying the authenticated API to development. See
+[authenticated ingress](authenticated-modal-ingress.md).
+
 The publishable key is public configuration, but keep the Clerk secret key, JWT PEM, Neon DSNs,
 and provider credentials in Modal Secrets. Never create a `VITE_*` secret.
+
+Optional anonymous PostHog usage capture also accepts public `VITE_POSTHOG_PROJECT_TOKEN` and
+`VITE_POSTHOG_HOST`. Configure each Vercel environment intentionally, or leave the project token
+unset to disable capture. Use only a public project ingestion token; a personal API key never
+belongs in the browser. See [product analytics](product-analytics.md) for configuration and
+verification.
 
 ## Clerk development contract
 
@@ -89,41 +107,6 @@ background workers import the API module.
 
 ## Automatic development deployment
 
-### Shared Microsoft backport preparation
-
-The default-off shared Azure and Entra pilot is documented in
-[shared-microsoft-connections.md](shared-microsoft-connections.md). Its browser
-paths are `/api/v1/shared/connections/azure` and `/api/v1/shared/connections/entra`.
-It reuses the existing durable Denali validation/collection workers and
-Microsoft metadata normalizers; native provider routes and the existing dev
-AWS/GitHub bridge behavior remain intact.
-
-The development core Secret additionally supplies the Microsoft-only flags
-`DENALI_PLATFORM_AZURE_ENABLED`, `DENALI_PLATFORM_ENTRA_ENABLED` and exact
-`DENALI_PLATFORM_ALLOWED_CLERK_ORG_IDS` from Clerk development. Flags default
-false and an empty allowlist admits no Microsoft organization. Keep the
-existing machine sender in that same Clerk development instance and use only
-the isolated Platform development origin in the existing shared configuration
-object. Neither production org IDs nor a development browser body can choose
-another Denali tenant or a production provider target.
-
-Before enabling either flag, a Platform owner must admit the exact Microsoft
-tenant (and Azure subscription UUIDs) for that development organization and
-configure dedicated dev operator applications with fixed Platform-dev callback
-URLs. Microsoft credentials belong to Platform's dev provider configuration;
-Denali receives no client secret or provider token. Prepare this configuration
-alongside production setup for one attended operator call, then obtain separate
-environment-specific Microsoft consent and customer-reviewed Azure Reader
-execution. This source preparation does not grant permissions or deploy dev.
-
-For the Entra-first rollout, enable only `DENALI_PLATFORM_ENTRA_ENABLED` after
-the dedicated dev Entra registration, exact `tran-test` tenant admission and
-Graph application admin consent have passed their separate readiness checks.
-Keep `DENALI_PLATFORM_AZURE_ENABLED=false` or absent: Entra does not need an
-Azure subscription or Reader assignment. Do not copy the production credential,
-admission or source tree into this older dev runtime. Existing native Workspace,
-Shasta and shared AWS/GitHub continue through their current implementations.
-
 A push to `dev` starts the **Deploy Modal development** GitHub Actions workflow. It requires the
 exact remote `dev` SHA, runs the complete Python/PostgreSQL/frontend verification gate, enters the
 GitHub `denali-dev` environment, checks configuration, applies migrations, deploys the API and
@@ -176,9 +159,11 @@ change needs a manually dispatched Modal development workflow, not a Vercel rebu
 
 Check the boundaries in this order:
 
-1. Direct Modal `GET /healthz` returns `200` and `status=ready`.
+1. Direct anonymous Modal `GET /healthz` returns `401`. With the development
+   Modal proxy credential it returns `200` and `status=ready`.
 2. `GET https://denali-dev.transilience.cloud/api/healthz` returns `200` through Vercel.
-3. An unauthenticated `GET /api/v1/context` returns `401`.
+3. Without a Clerk session, both `GET /api/v1/context` and the direct Modal
+   context request with transport credentials return the application's JSON `401`.
 4. A signed-in user with an active development Organization receives `200` from
    `/api/v1/context`.
 5. Reload the application and confirm inventory, findings, connections, issues, detections,

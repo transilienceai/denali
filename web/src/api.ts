@@ -3,6 +3,7 @@ import type {
   AssetDetail,
   AssetPage,
   AwsConnectionCreate,
+  AwsSelectedResource,
   AwsCloudFormationLaunch,
   AzureConnectionCreate,
   AzureReposConnectionCreate,
@@ -52,6 +53,48 @@ export type DenaliContext = {
   can_write: boolean;
 };
 
+export type ConnectionCatalogItem = {
+  provider: Connection["provider"];
+  label: string;
+  onboarding_path: "shared" | "native" | "unavailable";
+  shared_enabled: boolean;
+  native_available: boolean;
+  supported_scopes: string[];
+  supported_coverage_modes?: string[];
+  parity_gaps: string[];
+  reason: string | null;
+  reason_code: string | null;
+};
+
+export type ConnectionCatalog = { items: ConnectionCatalogItem[]; platform_only: boolean; platform_only_blockers: string[] };
+
+export type ConnectionOnboardingWorkflow = {
+  id: string;
+  connection_id?: string | null;
+  platform_connection_id?: string | null;
+  provider: Connection["provider"];
+  management_source: string;
+  stage: string;
+  status: string;
+  expires_at: string;
+  created_at: string;
+  updated_at: string;
+  error_code: string | null;
+};
+
+export type ConnectionJobStatus = {
+  job_id: string;
+  connection_id: string;
+  job_type: "validation" | "collection";
+  collection_kind: string | null;
+  state: "queued" | "running" | "succeeded" | "failed";
+  attempt_count: number;
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+  error_code: "job_failed" | null;
+};
+
 export type OrganizationRole = "org:member" | "org:admin";
 
 export type BulkInviteResult = {
@@ -76,10 +119,22 @@ export type SharedAwsConnection = {
   connection_kind: "shared_aws" | "legacy_metadata";
   provider: "aws";
   partition: string;
+  deployment_region?: string;
+  coverage_mode?: "selected" | "automatic" | "selected-resource";
+  selected_resource?: AwsSelectedResource;
+  regions?: string[];
   external_account_id: string;
   availability: string;
   validated_scopes: string[];
   last_validated_at: string | null;
+};
+
+export type SharedAwsConfiguration = {
+  coverage_mode: "selected" | "automatic" | "selected-resource";
+  selected_resource?: AwsSelectedResource;
+  regions: string[];
+  deployment_region: string;
+  declared_scopes: string[];
 };
 
 export type SharedAwsValidation = {
@@ -101,14 +156,73 @@ export type SharedGitHubConnection = {
   id: string;
   connection_kind: "shared_github";
   provider: "github";
-  external_account_id: string;
   account_id: number;
   account_login: string;
   installation_id: number;
   repository_selection: "all" | "selected";
   repository_count: number;
+  availability: "ready" | "disabled" | "needs_scope_grant";
+  validated_scopes: string[];
+  last_validated_at?: string | null;
+};
+
+export type SharedGitHubRepository = {
+  id: number; node_id: string; name: string; full_name: string;
+  owner_id: number; owner_login: string; private: boolean; archived: boolean;
+  default_branch: string | null;
+};
+
+export type SharedGcpConnection = {
+  id: string;
+  provider: "gcp";
+  connection_kind: "shared_gcp";
+  display_name: string;
+  projects: Array<{ id: string; number: string }>;
   availability: string;
   validated_scopes: string[];
+};
+
+export type SharedGcpStatus = {
+  job_state: string | null;
+  setup_state: string;
+  health_state: string;
+  error_code: string | null;
+  retry_available: boolean;
+};
+
+export type SharedGoogleWorkspaceTarget = {
+  clerk_org_id: string;
+  provider: "google_workspace";
+  target_id: string;
+  customer_id: string;
+  domain: string;
+  admin_email: string;
+  service_account: string;
+  oauth_client_id: string;
+};
+
+export type SharedGoogleWorkspaceConnection = SharedGoogleWorkspaceTarget & {
+  id: string;
+  binding_revision: number;
+  declared_scopes: string[];
+  validated_scopes: string[];
+  lifecycle_state: string;
+  setup_state: string;
+  health_state: string;
+  last_validated_at: string | null;
+};
+
+export type SharedGoogleWorkspaceStatus = SharedGoogleWorkspaceConnection & {
+  job_id?: string | null;
+  job_state?: string | null;
+  error_code?: string | null;
+  observed_customer_id?: string | null;
+  validation_results?: Array<{
+    scope: string;
+    application_name: string;
+    state: "passed" | "failed";
+    customer_identity_observed: boolean;
+  }>;
 };
 
 export type SharedMicrosoftProvider = "azure" | "entra";
@@ -123,57 +237,184 @@ export type SharedMicrosoftStatus = {
   error_code?: string | null; retry_available?: boolean;
 };
 
+export type SharedAzureReposTarget = {
+  target_id: string; tenant_id: string; organization: string; application_client_id: string; display_name: string;
+};
+export type SharedAzureReposConnection = SharedAzureReposTarget & {
+  id: string; provider: "azure_repos"; connection_kind: "shared_azure_repos";
+  lifecycle_state: "active" | "disabled" | "deleted"; setup_state: string; health_state: string;
+  declared_scopes: string[]; validated_scopes: string[]; availability: string; repository_count: number;
+  authority_revision: number; last_validated_at: string | null;
+  job_id?: string | null; job_state?: string | null; error_code?: string | null; retry_available?: boolean;
+};
+
+export type ResourceWriteAction = "github.guardrail_draft_pr" | "aws.tighten_bedrock_inline_policy";
+export type ResourceWriteStatus = {
+  id: string;
+  preview_id: string;
+  grant_id: string;
+  action: ResourceWriteAction;
+  state: "pending_review" | "approved" | "rejected" | "running" | "succeeded" | "failed" | "needs_manual_resolution";
+  phase: "not_started" | "provider_attempted" | "finished";
+  actor_user_id: string;
+  reviewer_user_id: string | null;
+  result: Record<string, unknown> | null;
+  error_code: string | null;
+};
+
 type TokenProvider = () => Promise<string | null>;
 let tokenProvider: TokenProvider = async () => null;
+let requestGeneration = 0;
+const pendingRequests = new Set<AbortController>();
 
 export function configureApiTokenProvider(provider: TokenProvider) {
+  requestGeneration += 1;
+  for (const controller of pendingRequests) controller.abort();
+  pendingRequests.clear();
   tokenProvider = provider;
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const token = await tokenProvider();
-  const response = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...init?.headers,
-    },
-  });
-  if (!response.ok) {
-    const contentType = response.headers.get("content-type") ?? "";
-    if (contentType.includes("application/json")) {
-      const payload = await response.json() as { detail?: unknown };
-      if (typeof payload.detail === "string") throw new Error(payload.detail);
-    }
-    throw new Error(`Request failed (${response.status})`);
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+    this.name = "ApiError";
   }
-  if (response.status === 204) return undefined as T;
-  return response.json() as Promise<T>;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const generation = requestGeneration;
+  const provider = tokenProvider;
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (init?.signal?.aborted) controller.abort();
+  init?.signal?.addEventListener("abort", abort, { once: true });
+  pendingRequests.add(controller);
+  const assertCurrent = () => {
+    if (controller.signal.aborted || generation !== requestGeneration) throw new DOMException("Workspace changed", "AbortError");
+  };
+  try {
+    const token = await provider();
+    assertCurrent();
+    const response = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...init?.headers,
+      },
+    });
+    assertCurrent();
+    if (!response.ok) {
+      const contentType = response.headers.get("content-type") ?? "";
+      if (contentType.includes("application/json")) {
+        const payload = await response.json() as { detail?: unknown };
+        assertCurrent();
+        if (typeof payload.detail === "string") throw new ApiError(payload.detail, response.status);
+      }
+      throw new ApiError(`Request failed (${response.status})`, response.status);
+    }
+    if (response.status === 204) return undefined as T;
+    const result = await response.json() as T;
+    assertCurrent();
+    return result;
+  } finally {
+    pendingRequests.delete(controller);
+    init?.signal?.removeEventListener("abort", abort);
+  }
 }
 
 async function requestBlob(path: string): Promise<Blob> {
-  const token = await tokenProvider();
-  const response = await fetch(`${API_BASE}${path}`, {
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
-  });
-  if (!response.ok) throw new Error(`Request failed (${response.status})`);
-  return response.blob();
+  const generation = requestGeneration;
+  const provider = tokenProvider;
+  const controller = new AbortController();
+  pendingRequests.add(controller);
+  try {
+    const token = await provider();
+    if (controller.signal.aborted || generation !== requestGeneration) throw new DOMException("Workspace changed", "AbortError");
+    const response = await fetch(`${API_BASE}${path}`, {
+      signal: controller.signal,
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (controller.signal.aborted || generation !== requestGeneration) throw new DOMException("Workspace changed", "AbortError");
+    if (!response.ok) throw new ApiError(`Request failed (${response.status})`, response.status);
+    const result = await response.blob();
+    if (controller.signal.aborted || generation !== requestGeneration) throw new DOMException("Workspace changed", "AbortError");
+    return result;
+  } finally { pendingRequests.delete(controller); }
 }
 
 export const api = {
+  // Same product-owned service as MCP/CLI; no gateway/provider credentials in the browser.
+  previewResourceWrite: (input: {
+    finding_id: string; grant_id: string; expected_organization_id: string;
+  } & ({ resource_action: "github.guardrail_draft_pr"; parameters: { guardrail_id: string; guardrail_version: string } }
+     | { resource_action: "aws.tighten_bedrock_inline_policy"; parameters: { model_arns: string[] } })) =>
+    request<{ preview_id: string; preview_sha256: string; plan: Record<string, unknown>; diff: string; expires_at: string; provider_mutated: false }>(
+      "/v1/resource-writes/previews", { method: "POST", body: JSON.stringify(input) }),
+  requestResourceWrite: (input: {
+    preview_id: string; preview_sha256: string; justification: string;
+    expected_organization_id: string; confirm: true;
+  }, idempotencyKey: string) => request<ResourceWriteStatus>("/v1/resource-writes/requests", {
+    method: "POST", headers: { "Idempotency-Key": idempotencyKey }, body: JSON.stringify(input),
+  }),
+  reviewResourceWrite: (id: string, input: {
+    decision: "approved" | "rejected"; review_note: string; expected_organization_id: string; confirm: true;
+  }) => request<ResourceWriteStatus>(`/v1/resource-writes/requests/${encodeURIComponent(id)}/review`, {
+    method: "POST", body: JSON.stringify(input),
+  }),
+  resourceWriteStatus: (id: string) =>
+    request<ResourceWriteStatus>(`/v1/resource-writes/requests/${encodeURIComponent(id)}`),
+  reconcileResourceWrite: (id: string, expectedOrganizationId: string) =>
+    request<ResourceWriteStatus>(`/v1/resource-writes/requests/${encodeURIComponent(id)}/reconcile`, {
+      method: "POST", body: JSON.stringify({ expected_organization_id: expectedOrganizationId }),
+    }),
+  sharedGithubConnections: () => request<{ items: SharedGitHubConnection[] }>("/v1/shared/connections/github"),
+  sharedGithubRepositories: (id: string) => request<{ items: SharedGitHubRepository[] }>(`/v1/shared/connections/github/${encodeURIComponent(id)}/repositories`),
+  startSharedGithubSetup: (input?: { request_id?: string; connection_id?: string; platform_connection_id?: string }) => request<{ install_url: string; workflow_id?: string }>("/v1/shared/connections/github/setup", { method: "POST", body: JSON.stringify(input ?? {}) }),
+  useSharedGithubInDenali: (id: string, repositoryIds?: number[], declaredScopes?: string[]) => request<Connection>(`/v1/shared/connections/github/${encodeURIComponent(id)}/use-in-denali`, { method: "POST", body: JSON.stringify({ ...(repositoryIds === undefined ? {} : { repository_ids: repositoryIds }), ...(declaredScopes === undefined ? {} : { declared_scopes: declaredScopes }) }) }),
+  disableSharedGithub: (id: string) => request<{ status: string }>(`/v1/shared/connections/github/${encodeURIComponent(id)}/disable`, { method: "POST" }),
+  sharedAzureReposConfig: () => request<{ items: SharedAzureReposTarget[] }>("/v1/shared/connections/azure-repos/config"),
+  sharedAzureReposConnections: () => request<{ items: SharedAzureReposConnection[] }>("/v1/shared/connections/azure-repos"),
+  createSharedAzureRepos: (input: { target_id: string; request_id: string; declared_scopes: string[] }) => request<{ id: string }>("/v1/shared/connections/azure-repos/setup", { method: "POST", body: JSON.stringify(input) }),
+  startSharedAzureReposSetup: (id: string, input: { request_id: string; connection_id?: string }) => request<{ authorize_url: string; workflow_id: string }>(`/v1/shared/connections/azure-repos/${encodeURIComponent(id)}/setup`, { method: "POST", body: JSON.stringify(input) }),
+  sharedAzureReposStatus: (id: string) => request<SharedAzureReposConnection>(`/v1/shared/connections/azure-repos/${encodeURIComponent(id)}/status`),
+  sharedAzureReposRepositories: (id: string) => request<{ items: Omit<import("./types").AzureReposRepositoryBoundary, "remote_url">[] }>(`/v1/shared/connections/azure-repos/${encodeURIComponent(id)}/repositories`),
+  validateSharedAzureRepos: (id: string) => request<{ job_id: string; state: string }>(`/v1/shared/connections/azure-repos/${encodeURIComponent(id)}/validate`, { method: "POST", body: JSON.stringify({}) }),
+  useSharedAzureRepos: (id: string, repositoryIds: string[], declaredScopes: string[]) => request<Connection>(`/v1/shared/connections/azure-repos/${encodeURIComponent(id)}/use-in-denali`, { method: "POST", body: JSON.stringify({ repository_ids: repositoryIds, declared_scopes: declaredScopes }) }),
+  disableSharedAzureRepos: (id: string) => request<{ status: string }>(`/v1/shared/connections/azure-repos/${encodeURIComponent(id)}/disable`, { method: "POST", body: JSON.stringify({}) }),
+  deleteSharedAzureRepos: (id: string, confirmationName: string) => request<{ status: string }>(`/v1/shared/connections/azure-repos/${encodeURIComponent(id)}`, { method: "DELETE", body: JSON.stringify({ confirmation_name: confirmationName }) }),
+  sharedGcpConnections: () => request<{ items: SharedGcpConnection[] }>("/v1/shared/connections/gcp"),
+  createSharedGcp: (input: { request_id: string; display_name: string; projects: Array<{ id: string; number: string }>; declared_scopes: string[] }) =>
+    request<{ id: string; job_id: string; state: string }>("/v1/shared/connections/gcp", { method: "POST", body: JSON.stringify(input) }),
+  sharedGcpStatus: (id: string) => request<SharedGcpStatus>(`/v1/shared/connections/gcp/${encodeURIComponent(id)}/validation`),
+  sharedGcpScript: (id: string) => requestBlob(`/v1/shared/connections/gcp/${encodeURIComponent(id)}/setup.sh`),
+  validateSharedGcp: (id: string) => request<{ job_id: string; state: string }>(`/v1/shared/connections/gcp/${encodeURIComponent(id)}/validate`, { method: "POST" }),
+  useSharedGcp: (id: string, declaredScopes: string[]) => request<Connection>(`/v1/shared/connections/gcp/${encodeURIComponent(id)}/use-in-denali`, { method: "POST", body: JSON.stringify({ declared_scopes: declaredScopes }) }),
+  disableSharedGcp: (id: string) => request<{ status: string }>(`/v1/shared/connections/gcp/${encodeURIComponent(id)}/disable`, { method: "POST" }),
+  deleteSharedGcp: (id: string, confirmationName: string) => request<{ status: string }>(`/v1/shared/connections/gcp/${encodeURIComponent(id)}`, { method: "DELETE", body: JSON.stringify({ confirmation_name: confirmationName }) }),
+  sharedGoogleWorkspaceConfig: () => request<{ enabled: boolean; items: SharedGoogleWorkspaceTarget[]; declared_scopes: string[]; authorization_scope: string; setup_method: string }>("/v1/shared/connections/google-workspace/config"),
+  sharedGoogleWorkspaceInventory: () => request<{ items: SharedGoogleWorkspaceConnection[] }>("/v1/shared/connections/google-workspace/inventory"),
+  startSharedGoogleWorkspaceSetup: (input: { target_id: string; request_id: string; declared_scopes: string[] }) =>
+    request<SharedGoogleWorkspaceConnection>("/v1/shared/connections/google-workspace/setup", { method: "POST", body: JSON.stringify(input) }),
+  sharedGoogleWorkspaceStatus: (id: string) => request<SharedGoogleWorkspaceStatus>(`/v1/shared/connections/google-workspace/${encodeURIComponent(id)}/status`),
+  validateSharedGoogleWorkspace: (id: string) => request<SharedGoogleWorkspaceStatus>(`/v1/shared/connections/google-workspace/${encodeURIComponent(id)}/validate`, { method: "POST" }),
+  useSharedGoogleWorkspaceInDenali: (id: string) => request<Connection>(`/v1/shared/connections/google-workspace/${encodeURIComponent(id)}/use-in-denali`, { method: "POST", body: JSON.stringify({}) }),
   sharedMicrosoftConfig: (provider: SharedMicrosoftProvider) => request<{ application_client_id?: string }>(`/v1/shared/connections/${provider}/config`),
   sharedMicrosoftConnections: (provider: SharedMicrosoftProvider) => request<{ items: SharedMicrosoftConnection[] }>(`/v1/shared/connections/${provider}`),
   createSharedMicrosoft: (provider: SharedMicrosoftProvider, input: { request_id: string; display_name: string; tenant_id: string; declared_scopes: string[]; subscriptions?: Array<{ id: string; name?: string }> }) =>
     request<{ id: string; setup_state: string }>(`/v1/shared/connections/${provider}`, { method: "POST", body: JSON.stringify(input) }),
   sharedMicrosoftStatus: (provider: SharedMicrosoftProvider, id: string) => request<SharedMicrosoftStatus>(`/v1/shared/connections/${provider}/${encodeURIComponent(id)}/validation`),
-  startSharedMicrosoftSetup: (provider: SharedMicrosoftProvider, id: string) => request<{ consent_url: string; expires_at?: string }>(`/v1/shared/connections/${provider}/${encodeURIComponent(id)}/setup`, { method: "POST" }),
+  startSharedMicrosoftSetup: (provider: SharedMicrosoftProvider, id: string) => request<{ consent_url: string; expires_at?: string; callback_url?: string }>(`/v1/shared/connections/${provider}/${encodeURIComponent(id)}/setup`, { method: "POST" }),
   sharedAzureScript: (id: string) => requestBlob(`/v1/shared/connections/azure/${encodeURIComponent(id)}/setup.sh`),
   validateSharedMicrosoft: (provider: SharedMicrosoftProvider, id: string) => request<{ job_id?: string; state?: string }>(`/v1/shared/connections/${provider}/${encodeURIComponent(id)}/validate`, { method: "POST" }),
   useSharedMicrosoft: (provider: SharedMicrosoftProvider, id: string, declaredScopes: string[]) => request<Connection>(`/v1/shared/connections/${provider}/${encodeURIComponent(id)}/use-in-denali`, { method: "POST", body: JSON.stringify({ declared_scopes: declaredScopes }) }),
   disableSharedMicrosoft: (provider: SharedMicrosoftProvider, id: string) => request<{ status: string }>(`/v1/shared/connections/${provider}/${encodeURIComponent(id)}/disable`, { method: "POST" }),
   deleteSharedMicrosoft: (provider: SharedMicrosoftProvider, id: string, confirmationName: string) => request<{ status: string }>(`/v1/shared/connections/${provider}/${encodeURIComponent(id)}`, { method: "DELETE", body: JSON.stringify({ confirmation_name: confirmationName }) }),
-  context: () => request<DenaliContext>("/v1/context"),
+  context: (signal?: AbortSignal) => request<DenaliContext>("/v1/context", { signal }),
   inviteOrganizationMembers: (emails: string[], role: OrganizationRole) =>
     request<BulkInviteResult>("/v1/profile/organization/invitations/bulk", {
       method: "POST",
@@ -191,6 +432,9 @@ export const api = {
       body: JSON.stringify(account),
     }),
   connections: () => request<{ items: Connection[] }>("/v1/connections"),
+  connectionCatalog: () => request<ConnectionCatalog>("/v1/connections/catalog"),
+  onboardingWorkflows: () => request<{ items: ConnectionOnboardingWorkflow[] }>("/v1/connections/onboarding"),
+  onboardingWorkflow: (id: string) => request<ConnectionOnboardingWorkflow>(`/v1/connections/onboarding/${encodeURIComponent(id)}`),
   sharedAwsConnections: () => request<{ items: SharedAwsConnection[] }>("/v1/shared/connections"),
   createSharedAwsConnection: (accountId: string, region: string) =>
     request<{ id: string; availability: string }>("/v1/shared/connections/aws", {
@@ -204,6 +448,8 @@ export const api = {
         declared_scopes: ["aws.bedrock_agents"],
       }),
     }),
+  createSharedAwsConfiguration: (input: SharedAwsConfiguration & { account_id: string; partition: "aws" | "aws-us-gov" | "aws-cn" }) =>
+    request<{ id: string; availability: string }>("/v1/shared/connections/aws", { method: "POST", body: JSON.stringify(input) }),
   sharedAwsTemplate: (id: string) =>
     requestBlob(`/v1/shared/connections/aws/${encodeURIComponent(id)}/cloudformation.yaml`),
   validateSharedAws: (id: string) =>
@@ -224,30 +470,17 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ region, declared_scopes: ["aws.bedrock_agents"] }),
     }),
+  useSharedAwsConfiguration: (id: string, input: SharedAwsConfiguration) =>
+    request<Connection>(`/v1/shared/connections/aws/${encodeURIComponent(id)}/use-in-denali`, { method: "POST", body: JSON.stringify(input) }),
   disableSharedAws: (id: string) =>
     request<{ status: string }>(
       `/v1/shared/connections/aws/${encodeURIComponent(id)}/disable`, { method: "POST" },
     ),
-  sharedGithubConnections: () =>
-    request<{ items: SharedGitHubConnection[] }>("/v1/shared/connections"),
-  startSharedGithubSetup: () =>
-    request<{ install_url: string }>("/v1/shared/connections/github/setup", {
-      method: "POST",
-    }),
-  useSharedGithubInDenali: (id: string) =>
-    request<Connection>(`/v1/shared/connections/github/${encodeURIComponent(id)}/use-in-denali`, {
-      method: "POST",
-      body: JSON.stringify({
-        declared_scopes: [
-          "github.repository_metadata", "github.repository_contents", "github.actions_workflows",
-        ],
-      }),
-    }),
-  disableSharedGithub: (id: string) =>
-    request<{ status: string }>(
-      `/v1/shared/connections/github/${encodeURIComponent(id)}/disable`, { method: "POST" },
-    ),
   connection: (id: string) => request<Connection>(`/v1/connections/${id}`),
+  connectionValidationJob: (connectionId: string, jobId: string) =>
+    request<ConnectionJobStatus>(`/v1/connections/${connectionId}/validation-jobs/${jobId}`),
+  connectionCollectionJob: (connectionId: string, jobId: string) =>
+    request<ConnectionJobStatus>(`/v1/connections/${connectionId}/collection-jobs/${jobId}`),
   createConnection: (connection: AwsConnectionCreate | AzureConnectionCreate | AzureReposConnectionCreate | EntraConnectionCreate | GcpConnectionCreate | GitHubConnectionCreate | GoogleWorkspaceConnectionCreate) =>
     request<Connection>("/v1/connections", {
       method: "POST",
@@ -347,10 +580,10 @@ export const api = {
       `/v1/connections/${id}/azure-repos/collect`,
       { method: "POST" },
     ),
-  collectGitHubSource: (id: string) =>
+  collectGitHubSource: (id: string, retryOf?: string) =>
     request<{ status: "started" | "already_running"; connection_id: string }>(
       `/v1/connections/${id}/github/collect`,
-      { method: "POST" },
+      { method: "POST", ...(retryOf ? { body: JSON.stringify({ retry_of: retryOf }) } : {}) },
     ),
   summary: () => request<Summary>("/v1/inventory/summary"),
   assets: (filters: {

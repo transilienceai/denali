@@ -1,4 +1,5 @@
 name: Deploy Modal production
+run-name: Deploy Denali production ${{ inputs.workspace || 'current' }} ${{ inputs.execution_mode || 'active' }} ${{ inputs.migration_run_id || github.sha }}
 
 on:
   push:
@@ -9,6 +10,31 @@ on:
         description: Full commit SHA already merged to main
         required: true
         type: string
+      workspace:
+        description: Reviewed Modal workspace, or the approved current workspace
+        required: true
+        type: choice
+        default: current
+        options: [current, transilience, transilience-dev]
+      execution_mode:
+        description: Active owner, drained source, or read-only standby destination
+        required: true
+        type: choice
+        default: active
+        options: [active, draining, standby]
+      migration_run_id:
+        description: Optional correlation ID for the guarded migration coordinator
+        required: false
+        type: string
+      database_fingerprint:
+        description: Required destination pin from the source readiness snapshot
+        required: false
+        type: string
+      prepare_source_schema:
+        description: Unsupported in production, always leave false
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -75,8 +101,31 @@ jobs:
       name: production
       url: https://denali.transilience.cloud
     env:
+      DENALI_DEPLOYMENT_WORKSPACE: ${{ github.event_name == 'workflow_dispatch' && inputs.workspace != 'current' && inputs.workspace || vars.DENALI_ACTIVE_MODAL_WORKSPACE || 'transilience' }}
+      DENALI_DEPLOYMENT_EXECUTION_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.execution_mode || 'active' }}
+      DENALI_DEPLOYMENT_DATABASE_FINGERPRINT: ${{ inputs.database_fingerprint || '' }}
+      DENALI_DEPLOYMENT_PREPARE_SOURCE_SCHEMA: ${{ inputs.prepare_source_schema && 'true' || 'false' }}
+      # The guarded helper selects the exact workspace pair. Missing destination
+      # credentials fail closed, with no legacy credential fallback.
       MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
       MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+      DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_ID: ${{ secrets.DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_ID }}
+      DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_SECRET: ${{ secrets.DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_SECRET }}
+      # Dedicated web-function transport credentials, separate from deployment tokens.
+      DENALI_MODAL_API_PROXY_KEY: ${{ secrets.DENALI_MODAL_API_PROXY_KEY }}
+      DENALI_MODAL_API_PROXY_SECRET: ${{ secrets.DENALI_MODAL_API_PROXY_SECRET }}
+      DENALI_TRANSILIENCE_DEV_API_PROXY_KEY: ${{ secrets.DENALI_TRANSILIENCE_DEV_API_PROXY_KEY }}
+      DENALI_TRANSILIENCE_DEV_API_PROXY_SECRET: ${{ secrets.DENALI_TRANSILIENCE_DEV_API_PROXY_SECRET }}
+      # Public, reviewed pilot config. Empty values keep the bridge disabled.
+      DENALI_MODAL_SHARED_CONNECTIONS_ORIGIN: ${{ vars.DENALI_MODAL_SHARED_CONNECTIONS_ORIGIN }}
+      DENALI_PLATFORM_ALLOWED_CLERK_ORG_IDS: ${{ vars.DENALI_PLATFORM_ALLOWED_CLERK_ORG_IDS }}
+      DENALI_ENABLE_SHARED_JIRA_READS: ${{ vars.DENALI_ENABLE_SHARED_JIRA_READS || 'false' }}
+      DENALI_PLATFORM_GOOGLE_WORKSPACE_ENABLED: ${{ vars.DENALI_PLATFORM_GOOGLE_WORKSPACE_ENABLED }}
+      # Separate default-off identifier publication. It never starts cloud collection.
+      DENALI_NATIVE_CONNECTION_SETTINGS_PUBLISH_ENABLED: ${{ vars.DENALI_NATIVE_CONNECTION_SETTINGS_PUBLISH_ENABLED || 'false' }}
+      DENALI_NATIVE_CONNECTION_SETTINGS_SOURCE: ${{ vars.DENALI_NATIVE_CONNECTION_SETTINGS_SOURCE || 'database' }}
+      DENALI_NATIVE_CONNECTION_SETTINGS_ALLOWED_CLERK_ORG_IDS: ${{ vars.DENALI_NATIVE_CONNECTION_SETTINGS_ALLOWED_CLERK_ORG_IDS }}
+      DENALI_NATIVE_CONNECTION_SETTINGS_ALLOWED_CONNECTION_IDS: ${{ vars.DENALI_NATIVE_CONNECTION_SETTINGS_ALLOWED_CONNECTION_IDS }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -85,6 +134,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      # The guarded helper bootstraps local src imports; Denali dependencies install in its image.
       - run: python -m pip install 'modal>=1.1,<2'
       - name: Deploy the verified production revision
         run: scripts/deploy_modal_prod.sh --confirm-production

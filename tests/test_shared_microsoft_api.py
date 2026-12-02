@@ -5,69 +5,14 @@ from __future__ import annotations
 from copy import deepcopy
 
 import pytest
-from fastapi import Request
 from fastapi.testclient import TestClient
+from test_shared_gcp_api import Authenticator, Repository
 from test_shared_microsoft import ID, SUBSCRIPTION, TENANT
 
 from denali.api.app import create_app
-from denali.api.auth import AuthContext, AuthenticationError
 from denali.connections.entra import ENTRA_SCOPES
 from denali.integrations.shared_connections_client import SharedConnectionsError
 from denali.integrations.shared_microsoft import SHARED_AZURE_SCOPES
-
-
-class Authenticator:
-    def authenticate(self, request: Request) -> AuthContext:
-        identities = {
-            "alpha-admin": AuthContext("user_alpha", "org_alpha", "admin"),
-            "alpha-member": AuthContext("user_member", "org_alpha", "member"),
-            "beta-admin": AuthContext("user_beta", "org_beta", "admin"),
-        }
-        token = request.headers.get("authorization", "").removeprefix("Bearer ")
-        if token not in identities:
-            raise AuthenticationError("invalid session")
-        return identities[token]
-
-
-class Repository:
-    def __init__(self):
-        self.rows = {}
-        self.created = []
-
-    def resolve_tenant(self, org):
-        return {
-            "org_alpha": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-            "org_beta": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
-        }[org]
-
-    def create_connection(self, tenant, **values):
-        self.created.append((tenant, deepcopy(values)))
-        row = {
-            "id": values["connection_id"],
-            "provider": values["provider"],
-            "lifecycle_state": "active",
-            "health_state": "unknown",
-            "display_name": values["display_name"],
-            "credential_reference": {
-                "type": values["credential_type"],
-                **values["credential_reference"],
-            },
-            "declared_scopes": values["declared_scopes"],
-            "configuration": values["configuration"],
-            "coverage_plan": values["coverage_plan"],
-        }
-        self.rows[(tenant, values["connection_id"])] = row
-        return row
-
-    def get_connection(self, tenant, connection_id):
-        return self.rows.get((tenant, connection_id))
-
-    def get_connection_validation_target(self, tenant, connection_id):
-        row = self.get_connection(tenant, connection_id)
-        if row is None:
-            return None
-        return {**row, "credential_type": row["credential_reference"]["type"]}
-
 
 AUTH = {"Authorization": "Bearer alpha-admin"}
 MEMBER = {"Authorization": "Bearer alpha-member"}
@@ -117,6 +62,7 @@ class Broker:
         if path.endswith("/setup"):
             return {
                 "consent_url": f"https://login.microsoftonline.com/{TENANT}/v2.0/adminconsent?state=synthetic",
+                "callback_url": "https://platform.example/internal/v1/connections/azure/setup/callback",
                 "internal_provider_material": "hidden",
             }
         if path.endswith("/validation"):
@@ -287,6 +233,10 @@ def test_setup_posts_correct_provider_protocol_and_no_browser_callback(provider)
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store"
     assert "hidden" not in response.text
+    if provider == "azure":
+        assert response.json()["callback_url"] == "https://platform.example/internal/v1/connections/azure/setup/callback"
+    else:
+        assert "callback_url" not in response.json()
     assert broker.calls[0][3] == {}
 
 
@@ -326,9 +276,7 @@ def test_creator_cleanup_does_not_require_admission_filtered_listing(provider):
     broker.plan_disabled = True
     with client(broker) as test:
         result = test.request(
-            "DELETE",
-            f"/v1/shared/connections/{provider}/{ID}",
-            headers=AUTH,
+            "DELETE", f"/v1/shared/connections/{provider}/{ID}", headers=AUTH,
             json={"confirmation_name": "Shared Microsoft"},
         )
     assert result.status_code == 200
@@ -354,15 +302,28 @@ def test_shared_failure_never_creates_native_fallback(provider):
     assert not repo.created
 
 
-def test_entra_only_rollout_denies_all_azure_handoffs_without_broker_calls(monkeypatch):
+def test_entra_only_rollout_keeps_azure_off_and_workspace_routes_specific(monkeypatch):
+    from test_shared_google_workspace import ROOT as WORKSPACE_ROOT
+    from test_shared_google_workspace import Broker as WorkspaceBroker
+
     monkeypatch.delenv("DENALI_PLATFORM_AZURE_ENABLED", raising=False)
-    broker = Broker("entra")
-    with client(broker) as test:
+    monkeypatch.setenv("DENALI_PLATFORM_GOOGLE_WORKSPACE_ENABLED", "true")
+    entra = Broker("entra")
+    workspace = WorkspaceBroker()
+
+    class CoexistingBroker:
+        allows_org = staticmethod(lambda org: org == "org_alpha")
+
+        def request(self, method, path, **kwargs):
+            target = workspace if path.startswith(WORKSPACE_ROOT) else entra
+            return target.request(method, path, **kwargs)
+
+    with client(CoexistingBroker()) as test:
         assert test.get("/v1/shared/connections/entra", headers=AUTH).status_code == 200
         assert test.post(
             "/v1/shared/connections/entra", headers=AUTH, json=payload("entra")
         ).status_code == 201
-        before = len(broker.calls)
+        before = len(entra.calls)
         assert test.get("/v1/shared/connections/azure", headers=AUTH).status_code == 404
         assert test.post(
             "/v1/shared/connections/azure", headers=AUTH, json=payload("azure")
@@ -381,5 +342,15 @@ def test_entra_only_rollout_denies_all_azure_handoffs_without_broker_calls(monke
         assert test.request(
             "DELETE", azure, headers=AUTH, json={"confirmation_name": "Shared Microsoft"}
         ).status_code == 404
-        assert len(broker.calls) == before
-    assert all("/azure" not in call[1] for call in broker.calls)
+        assert len(entra.calls) == before
+        configuration = test.get(
+            "/v1/shared/connections/google-workspace/config", headers=AUTH
+        )
+        inventory = test.get(
+            "/v1/shared/connections/google-workspace/inventory", headers=AUTH
+        )
+    assert configuration.status_code == inventory.status_code == 200
+    assert configuration.json()["setup_method"] == "domain_wide_delegation"
+    assert inventory.json()["items"][0]["customer_id"] == "C012345"
+    assert [call[1] for call in workspace.calls] == [f"{WORKSPACE_ROOT}/config", WORKSPACE_ROOT]
+    assert not any("/azure" in call[1] for call in entra.calls)

@@ -74,6 +74,9 @@ def aws_snapshot(dsn: str, clerk_org_id: str) -> dict[str, Any]:
 def publish_aws_snapshot(clerk_org_id: str) -> dict[str, int]:
     """Run manually after dev platform registration and entitlement are provisioned."""
 
+    if clerk_org_id not in SharedConnectionsClient.allowed_org_ids_from_environment():
+        raise ValueError("shared connections are not enabled for this Clerk organization")
+
     client = SharedConnectionsClient.from_environment()
     if client is None:
         raise ValueError("shared connections origin is required")

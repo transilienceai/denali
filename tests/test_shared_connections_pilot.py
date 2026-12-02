@@ -5,9 +5,7 @@ from uuid import UUID
 
 import pytest
 
-from denali.integrations import shared_connections, shared_connections_client
-
-ORIGIN = "https://transilience-transilience-platform-dev--transilience-pla-73050c.modal.run"
+from denali.integrations import shared_connections
 
 
 class FakeCursor:
@@ -100,13 +98,16 @@ def test_snapshot_aborts_instead_of_sending_a_truncated_set(monkeypatch):
 
 
 def test_publisher_requires_https_and_a_distinct_machine_key(monkeypatch):
+    monkeypatch.setenv("DENALI_PLATFORM_ALLOWED_CLERK_ORG_IDS", "org_123")
     monkeypatch.setenv("DENALI_PLATFORM_CONNECTIONS_ORIGIN", "http://platform.example")
     monkeypatch.setenv("DENALI_PLATFORM_MACHINE_SECRET_KEY", "test-key")
-    with pytest.raises(ValueError, match="HTTPS origin"):
+    monkeypatch.setenv("DENALI_PLATFORM_MODAL_PROXY_KEY", "wk-synthetic")
+    monkeypatch.setenv("DENALI_PLATFORM_MODAL_PROXY_SECRET", "ws-synthetic")
+    with pytest.raises(ValueError, match="reviewed Platform origin"):
         shared_connections.publish_aws_snapshot("org_123")
-    monkeypatch.setenv("DENALI_PLATFORM_CONNECTIONS_ORIGIN", ORIGIN)
+    monkeypatch.setenv("DENALI_PLATFORM_CONNECTIONS_ORIGIN", "https://transilience-transilience-platform-dev--transilience-pla-73050c.modal.run")
     monkeypatch.delenv("DENALI_PLATFORM_MACHINE_SECRET_KEY")
-    with pytest.raises(ValueError, match="configured together"):
+    with pytest.raises(ValueError, match="machine secret"):
         shared_connections.publish_aws_snapshot("org_123")
 
 
@@ -144,11 +145,14 @@ def test_publisher_sends_one_complete_snapshot_with_clerk_m2m(monkeypatch):
             sent.update(url=url, **options)
             return FakeResponse()
 
-    monkeypatch.setenv("DENALI_PLATFORM_CONNECTIONS_ORIGIN", ORIGIN)
+    monkeypatch.setenv("DENALI_PLATFORM_CONNECTIONS_ORIGIN", "https://transilience-transilience-platform-dev--transilience-pla-73050c.modal.run")
     monkeypatch.setenv("DENALI_PLATFORM_MACHINE_SECRET_KEY", "machine-test-key")
     monkeypatch.setenv("DENALI_PLATFORM_MODAL_PROXY_KEY", "wk-synthetic")
     monkeypatch.setenv("DENALI_PLATFORM_MODAL_PROXY_SECRET", "ws-synthetic")
+    monkeypatch.setenv("DENALI_PLATFORM_ALLOWED_CLERK_ORG_IDS", "org_123")
     monkeypatch.setenv("DENALI_DSN", "unused-dsn")
+    from denali.integrations import shared_connections_client
+
     monkeypatch.setattr(shared_connections_client, "Clerk", FakeClerk)
     monkeypatch.setattr(shared_connections_client.httpx, "Client", FakeClient)
     monkeypatch.setattr(
@@ -160,20 +164,18 @@ def test_publisher_sends_one_complete_snapshot_with_clerk_m2m(monkeypatch):
         "imported": 1,
         "tombstoned": 0,
     }
-    assert sent["url"] == ORIGIN + "/internal/v1/connections/aws/legacy/snapshot"
+    assert sent["url"] == "https://transilience-transilience-platform-dev--transilience-pla-73050c.modal.run/internal/v1/connections/aws/legacy/snapshot"
     assert sent["headers"] == {
-        "Authorization": "Bearer short-lived-test-token", "Modal-Key": "wk-synthetic",
-        "Modal-Secret": "ws-synthetic",
+        "Authorization": "Bearer short-lived-test-token",
+        "Modal-Key": "wk-synthetic", "Modal-Secret": "ws-synthetic",
     }
     assert sent["json"]["clerk_org_id"] == "org_123"
 
 
-def test_publisher_refuses_missing_proxy_before_database_or_clerk(monkeypatch):
-    monkeypatch.setenv("DENALI_PLATFORM_CONNECTIONS_ORIGIN", ORIGIN)
-    monkeypatch.setenv("DENALI_PLATFORM_MACHINE_SECRET_KEY", "machine-test-key")
-    monkeypatch.delenv("DENALI_PLATFORM_MODAL_PROXY_KEY", raising=False)
-    monkeypatch.delenv("DENALI_PLATFORM_MODAL_PROXY_SECRET", raising=False)
-    monkeypatch.setattr(shared_connections, "aws_snapshot", lambda *_: pytest.fail("database read"))
-    monkeypatch.setattr(shared_connections_client, "Clerk", lambda **_: pytest.fail("Clerk called"))
-    with pytest.raises(ValueError, match="Modal proxy"):
-        shared_connections.publish_aws_snapshot("org_123")
+def test_publisher_rejects_non_pilot_org_before_reading_database(monkeypatch):
+    monkeypatch.setenv("DENALI_PLATFORM_ALLOWED_CLERK_ORG_IDS", "org_pilot")
+    monkeypatch.setattr(
+        shared_connections, "aws_snapshot", lambda *_args: pytest.fail("unexpected database read")
+    )
+    with pytest.raises(ValueError, match="not enabled"):
+        shared_connections.publish_aws_snapshot("org_other")

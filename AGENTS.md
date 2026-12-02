@@ -63,8 +63,16 @@ changing or diagnosing the shared Clerk, Vercel, Modal, or Neon development envi
 
 ## Secrets and provider identity
 
-- Vercel may receive only public frontend/server configuration, currently
-  `VITE_CLERK_PUBLISHABLE_KEY` and `MODAL_API_ORIGIN`.
+- Vercel may receive public frontend/server configuration, currently
+  `VITE_CLERK_PUBLISHABLE_KEY`, `MODAL_API_ORIGIN`, and optional
+  `VITE_POSTHOG_PROJECT_TOKEN`/`VITE_POSTHOG_HOST` for anonymous browser analytics.
+  The PostHog token must be the public project ingestion token, never a personal API key.
+  The approved exception is `DENALI_MODAL_API_PROXY_KEY` and
+  `DENALI_MODAL_API_PROXY_SECRET` for the server-side API rewrite only. Keep these
+  environment-specific Modal transport credentials out of `VITE_*`, frontend code,
+  static assets, response headers, logs and repository files. Clerk remains the
+  application authorization boundary. Never disable Modal proxy authentication
+  or relax the environment's endpoint policy to recover a deployment.
 - Vercel Production uses the Clerk production instance, the `denali-production` Modal app, and
   production Neon. Vercel Preview uses the Clerk development instance, the isolated `denali-dev`
   Modal app, and an isolated Neon `denali-dev` branch/database. Never route a development Clerk
@@ -79,6 +87,11 @@ changing or diagnosing the shared Clerk, Vercel, Modal, or Neon development envi
   Clerk once; never log it, persist it, include it in an API response, job, error detail, or
   telemetry. If Clerk user creation succeeds but Organization membership fails, delete that
   just-created Clerk user as a consistency rollback.
+- Browser product analytics may retain anonymous usage metadata only. Do not identify Clerk
+  users or Organizations, add tenant/customer identifiers, enable person profiles or session
+  replay, or capture customer content. Preserve the event/property and static-route allowlists,
+  URL query/hash removal, and text/attribute masking in the analytics implementation. See the
+  [product analytics runbook](docs/development/product-analytics.md).
 - Modal Secrets contain Denali-operated integration identity and configuration, not one set of
   customer cloud credentials per tenant.
 - Tenant cloud access is keyless or installation/consent based: AWS assume-role with external ID,
@@ -92,6 +105,14 @@ changing or diagnosing the shared Clerk, Vercel, Modal, or Neon development envi
   Organization.
 
 ## Change standards
+
+- For every customer-facing feature, follow
+  [`docs/development/platform-feature-delivery.md`](docs/development/platform-feature-delivery.md).
+  Classify CLI/MCP exposure, update Denali's canonical capability/surface contracts
+  and paired Platform adapter/tests/docs, or record why there is no external change.
+  Watched runtime changes require a same-PR `docs/platform/changes/<feature>.json`
+  declaration. Generic tool discovery is not permission to expose sensitive APIs
+  or bypass a required CLI release for new login scopes/typed commands.
 
 - Preserve the `/api` frontend contract and same-origin production callbacks. A new backend route
   normally needs a matching frontend client method, auth/role classification, tenant-scoped
@@ -108,17 +129,16 @@ changing or diagnosing the shared Clerk, Vercel, Modal, or Neon development envi
 - Preserve local Compose mode for development. Hosted-only changes must not require Clerk or Modal
   for the local test suite unless the test explicitly covers hosted behavior.
 - `DENALI_MODAL_APP_NAME`, `DENALI_MODAL_SECRET_NAME`, and
-  `DENALI_MODAL_PROVIDER_SECRET_NAME` are deploy-shell settings. Every environment mounts exactly
-  one core Secret and one provider Secret. The shared-connections pilot also mounts one
-  deployment-scoped configuration object on every function, even when its public origin is
-  unset, so Modal's local and remote dependency graphs remain identical. Production uses
-  `custom-secret` plus `denali-github-provider`; hosted preview uses `denali-dev` plus an
-  environment-local provider Secret of the same name. Provider Secrets must not duplicate or
-  override core Clerk/Neon keys.
-  The Shasta Workspace pilot function additionally mounts the fixed-name, environment-local
-  `shasta-denali-bridge` Secret. Hosted preview has its own disabled-marker bridge Secret,
-  not the production binding, and cannot collect the production source. This third dependency
-  must be declared identically in the deploy process and the remote worker's module import.
+  `DENALI_MODAL_PROVIDER_SECRET_NAME` are deploy-shell settings. Every function mounts one core
+  Secret and one provider Secret so Modal's local and remote dependency graphs are stable. The
+  shared-connections pilot also mounts one deployment-scoped configuration object on every
+  function, even when its public origin is unset. The
+  Shasta Workspace pilot function additionally mounts the fixed-name, environment-local
+  `shasta-denali-bridge` Secret; it still needs the provider Secret's Google Workspace operator
+  identity. This additional dependency must be declared identically in both the deploy process and
+  the remote worker's module import. Hosted preview has its own disabled-marker bridge Secret,
+  not the production binding, and cannot collect the production source.
+  Integration Secrets must not duplicate or override core Clerk/Neon keys.
 
 ## Required verification
 

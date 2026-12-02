@@ -148,6 +148,12 @@ runs provider validation through durable Modal jobs. The canonical service bound
 ownership, tenant isolation rules, and durable-work standard are recorded in
 [ADR 0028](docs/architecture/0028-hosted-multi-tenant-runtime.md).
 
+Optional PostHog browser analytics records anonymous page views and masked clicks. Set the
+public `VITE_POSTHOG_PROJECT_TOKEN` and `VITE_POSTHOG_HOST` build variables only for the
+environments intended to collect usage; an empty token disables capture. See the
+[product analytics runbook](docs/development/product-analytics.md) for the privacy boundary,
+configuration, and verification steps.
+
 ## Run collectors and importers
 
 For CLI work, install the provider extras you need and point the commands at the local
@@ -206,6 +212,10 @@ Start with the product and evidence boundaries, then follow only the slice being
   [OCSF boundary](docs/architecture/0002-ocsf-boundary.md)
 - [Hosted multi-tenant runtime](docs/architecture/0028-hosted-multi-tenant-runtime.md) for the
   Vercel, Clerk, Modal, and Neon deployment, tenant authorization, secrets, and durable jobs
+- [Shared GitHub pilot](docs/development/shared-github-connections-pilot.md) for reusing a
+  Platform installation with exact repository boundaries and unchanged native connections.
+- [Shared Google Cloud pilot](docs/development/shared-gcp-connections-pilot.md) for keyless
+  Platform onboarding, Denali reuse, compatibility and hosted release acceptance
 - [Evidence-bearing issues](docs/architecture/0005-evidence-bearing-issues.md)
 - [SBOM-first vulnerability model](docs/architecture/0006-sbom-first-vulnerability-model.md),
   [artifact correlation](docs/architecture/0013-artifact-vulnerability-correlation.md), and

@@ -1,44 +1,30 @@
-# Shared Azure and Microsoft Entra development backport
+# Shared Azure and Microsoft Entra pilot
 
-## Entra-first development rollout
+## Entra-first production rollout
 
-This focused `dev` refresh tracks reviewed production Microsoft source
-`4974a196da56645a9132e3cf05173979d0f2847a`; the provider adapter is byte-identical.
-It does not merge the divergent production branch or import its newer gateway,
-resource-remediation, shared Workspace or other connector implementations.
-Existing native Workspace/Shasta and native/shared AWS/GitHub behavior stay intact.
+Microsoft Entra can be enabled independently: set only
+`DENALI_PLATFORM_ENTRA_ENABLED=true` after the reviewed Platform Entra broker,
+exact organization-to-Microsoft-tenant admission and tenant-wide application
+permission admin consent have passed their separate acceptance. Leave
+`DENALI_PLATFORM_AZURE_ENABLED=false` or absent. Entra does not require an Azure
+subscription or an Azure Reader role; those belong to the later Azure rollout.
+The default-off Azure implementation may ship in the same source revision, but
+that does not authorize its activation or any Azure subscription IAM changes.
 
-Enable only `DENALI_PLATFORM_ENTRA_ENABLED=true` after the separately reviewed
-Platform dev broker, dedicated **Transilience Platform Entra Dev** registration,
-exact `tran-test` → approved Microsoft tenant admission and tenant-wide Graph
-application admin consent are ready. Keep `DENALI_PLATFORM_AZURE_ENABLED=false`
-or absent. Entra needs no Azure subscription or Azure Reader assignment. Creating
-or approving an Azure registration, subscription grant or pilot is deferred.
+Both native Microsoft connections and already-shipped shared AWS, GitHub, GCP,
+Jira and Google Workspace behavior remain independent. Existing Workspace
+routes, fixed binding checks and 100-record broker pages with complete
+pagination must be retained when refreshing the Microsoft feature onto current
+`main`. Run the complete coexistence, contract, PostgreSQL and frontend gates;
+do not deploy the older Microsoft feature revision over a newer production app.
 
-Keep the development backend identity, Clerk membership and Neon database
-isolated. Do not copy the production Entra credential or production org admission.
-The dedicated registration's callback must be exactly:
-
-```text
-https://transilience-transilience-platform-dev--transilience-pla-73050c.modal.run/internal/v1/connections/entra/setup/callback
-```
-
-The callback must match the reviewed deployed broker before consent. The Graph
-application bundle remains only `Directory.Read.All` and `AuditLog.Read.All`,
-with no delegated user permission, Microsoft write, mail or file permission.
-Provider credentials live only in Platform dev's environment-local
-`transilience-platform-entra` Secret, never Denali or Vercel.
-
-Acceptance is create → tenant-specific admin consent/callback → validate all
-declared Graph planes → attach in Denali dev → durable Entra collection →
-existing inventory/activity/findings reads through CLI/MCP. Verify anonymous,
-member/admin, other-org and revoked/disabled boundaries; test destructive
-lifecycle only on an explicitly approved disposable reference. Validation proves
-callability, not collection. Licensing or empty sign-in coverage stays explicit.
-
-This source change authorizes no merge, deployment, flag, secret, database,
-consent or admission mutation. Both Microsoft flags remain off until separately
-approved environment-specific activation.
+Entra pilot acceptance is create → tenant-specific admin consent/callback →
+validate the declared Graph planes → attach → durable Entra collection →
+existing inventory/activity/findings through API, CLI and MCP. Test revocation,
+cross-tenant denial, disable and delete only on an approved disposable reference.
+No new OAuth login scope, named model tool or CLI release is needed. A healthy
+badge alone is not collection acceptance; empty or unlicensed sign-in coverage
+must remain explicit rather than being described as complete evidence.
 
 ## Shared Microsoft boundary
 
@@ -84,6 +70,26 @@ Azure administrators separately inspect and execute the downloaded Reader script
 in their own Cloud Shell. It targets the exact application service principal and
 selected subscriptions. Denali never executes role assignments or grants consent.
 
+Shared Azure uses only the tenant-specific **v2** admin-consent endpoint with
+the explicit OIDC scope `openid`. This sign-in-only setup handoff must not use
+the legacy `/adminconsent` endpoint's static permission bundle, `/.default`,
+`User.Read`, `profile`, `email` or `offline_access`. The browser requires exactly
+one each of `client_id`, `redirect_uri`, `scope` and bounded one-use `state`.
+It matches the client to the selected shared connection and the redirect to
+Platform's authenticated, public `callback_url` setup metadata. The callback is
+HTTPS with the exact Azure setup path; no private credential crosses the browser.
+Origins are supplied by the reviewed server configuration, not hard-coded for
+production/development. Missing paired metadata or a legacy Azure URL fails closed.
+
+This changes only shared Azure's browser setup protocol. Certificate/app-only
+tokens still target ARM, with Reader only on selected subscriptions; the handoff
+does not request or retain a delegated user token or refresh token. Entra keeps
+its existing v2 consent URL and separate Graph application-permission bundle.
+Callbacks still consume the existing hashed, expiring state and must reject any
+provider error even when `admin_consent=True` appears. Release the reviewed
+Denali browser validator before the matching Platform URL builder; complete a
+fresh real consent and collection run before accepting Azure activation.
+
 Attachment requires current Platform `availability=ready`, `health_state=healthy`
 and all requested validated/entitled scopes. Denali records only the same shared
 connection UUID, `platform_shared_azure` or `platform_shared_entra` reference,
@@ -107,7 +113,8 @@ The canonical fixed reads are:
 | Azure | `subscription_metadata` with an explicitly declared Azure scope; `resources` with an allowlisted resource type; `activity` with a 24-hour maximum window. Every read binds the selected subscription and provider tenant. |
 | Entra | `service_principals`, `oauth_grants`, `app_role_assignments` with one service-principal UUID, `sign_ins` with 1–10 app UUIDs and a 24-hour maximum window, and `directory_audits` with a 24-hour maximum ApplicationManagement window. Every read binds the provider tenant. |
 
-Reads contain at most 100 projected dictionary items, `operation`, `tenant_id`,
+Requests use a page-size hint of at most 100. Reads contain at most that many
+projected dictionary items, `operation`, `tenant_id`,
 Azure `subscription_id` and an opaque `next_page_token`. Azure cursors are bounded
 at 2048 characters and Entra at 8192; repeat cursors, invalid bindings, oversized
 pages and record limits fail closed. Denali never sends provider URLs, Graph paths,
@@ -115,14 +122,40 @@ arbitrary filters, ARM queries or tokens. Shared Entra activity collection cover
 24 hours per run, explicitly shown in the UI and result `lookback_hours`; native
 Entra's existing 168-hour default is preserved.
 
-This focused backport preserves dev's current named MCP/CLI result reads for
-inventory, activity and findings. The connection setup, validation and collection
-job controls use the existing authenticated browser APIs. Main's expanded
-capability/lifecycle/job receiver framework is not part of this backport. No new
-tool name, login scope, typed command or client package release is introduced.
-Microsoft plan/consent/script handoffs are admin-only browser operations, excluded
-from model tools. The fixed route and read classifications are recorded in
-`shared-microsoft-contract.v1.json` beside this document.
+### Entra directory-audit response compatibility
+
+For **only** Entra `directory_audits` with a requested `page_size=100`, the paired
+Platform broker and Denali reader accept up to 200 projected dictionary items in
+one response. A production Graph response contained 103 valid audit records for
+the 100-item hint; rejecting the entire page left directory-audit coverage failed
+while the other five planes completed. This is a bounded compatibility exception,
+not a larger request, a new permission, or a general Graph page-size guarantee.
+
+Neither side slices an oversized page: every accepted record and the complete
+opaque cursor continue through the existing pagination path. Responses of 201 or
+more items fail closed. Smaller audit requests retain their exact requested bound;
+all other Entra and Azure operations remain strict. Tenant/operation binding,
+dictionary-item validation, the 8192-character Entra cursor bound, repeated-cursor
+denial, 200-page/20,000-record limits and the maximum 24-hour shared activity
+window are unchanged. Metadata that does not match Denali's AI catalog must not
+create AI assets or activity merely because coverage completes.
+
+Ship the reviewed broker and this reader fix together; the broker's accepted
+response envelope must not exceed the deployed Denali reader's envelope. Then
+retry durable collection only for the approved shared Entra connection and verify
+all six terminal coverage planes, real normalized inventory/activity, and existing
+API/CLI/MCP read parity. A queued retry, healthy validation, or mocked six-plane
+test is not live collection acceptance. No database migration, secret, feature
+flag, OAuth scope, public tool schema or CLI package release is needed. Azure
+activation and other connector behavior remain outside this change.
+
+The named MCP/CLI connection summaries, validation/collection job starts and job
+polling, inventory, activity and finding tools reuse this evidence. Setup summaries
+add only the non-secret Platform connection UUID. No new tool name, login scope,
+typed command or client package release is needed. Microsoft plan/consent/script
+handoffs stay excluded from model tools as recorded in the canonical surface map.
+The paired Platform PR owns provider brokering and refreshes the reviewed Denali
+source pin after this product change is committed.
 
 Before any activation, run the local Python/frontend/PostgreSQL gates and obtain
 separate authorized hosted acceptance: create → tenant-specific consent/callback →
@@ -132,43 +165,3 @@ boundaries. Entra-only acceptance does not activate or accept Azure. Verify
 licensing/retention limitations and cross-tenant rejection. Local fakes are not a
 provider acceptance pass. This change makes no OAuth request, provider permission
 change, cloud call, merge or deployment.
-
-## Isolated dev preparation
-
-This backport starts from `origin/dev` at
-`7e853c0c139921b807b838c0622d5c8aedab6cd1` and ports only reviewed Microsoft
-implementation `4974a196da56645a9132e3cf05173979d0f2847a` (original adapter also
-reviewed at `2d2de5904af8a60f81f1fd0263855220494e433d`). It does not merge main
-into dev, change the dev read capability catalog, replace worker leases, add
-migrations, or alter existing shared AWS/GitHub admission and native identities.
-The Microsoft gate uses `DENALI_PLATFORM_ALLOWED_CLERK_ORG_IDS`; the older dev
-bridge transport retains its existing AWS/GitHub behavior and Platform checks.
-
-Follow [hosted-dev-environment.md](hosted-dev-environment.md) for the isolated
-Clerk development instance, `denali-dev` Modal app/core Secret, environment-local
-provider Secret and Neon development branch. The browser entrypoint stays
-`https://denali-dev.transilience.cloud`; its only API origin is same-origin `/api`.
-The new browser paths are `/api/v1/shared/connections/azure` and
-`/api/v1/shared/connections/entra`, with their existing-shaped `config`, `setup`,
-`validation`, `validate`, `use-in-denali`, `disable`, and delete suffixes; Azure
-also has `setup.sh`. Microsoft callbacks go directly to the corresponding
-`/internal/v1/connections/{azure|entra}/setup/callback` on the separately isolated
-Platform development origin, never production or a browser-selected org.
-
-Keep both Microsoft flags false until the dev Platform connector, dedicated dev
-operator applications, exact callback URLs and owner-reviewed tenant/subscription
-admission are ready. Add only exact Clerk development organization IDs to the
-Microsoft allowlist; a production org, user, membership or Denali UUID is not a
-development mapping. The machine sender and receiver pair must belong to the
-shared Clerk development instance. No new OAuth scope or shared session-template
-claim is required. Do not add CLERK_AUDIENCE, change public client IDs, copy a
-production key into dev, or change existing provider identities.
-
-For one consolidated operator call, prepare all dev and production app identifiers,
-fixed callbacks, admitted tenant/subscription UUIDs, flags and machine/org bindings
-in advance. The customer separately approves Microsoft consent and executes the
-reviewable Azure Reader script for the exact environment/application targets. This
-repository change makes no secret/configuration write, OAuth request or provider
-grant. Keep dev and production consent/setup outcomes separate in the call record.
-After separately approved rollout from reviewed dev, run the runbook smoke checks
-and the two-organization create/setup/validate/collect/disable/delete acceptance.

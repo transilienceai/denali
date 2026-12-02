@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -66,12 +67,119 @@ END
 _TENANT_EVIDENCE_LOCK_NAMESPACE = "denali-tenant-evidence"
 _MAX_DETECTION_ACTIVITIES = 50_000
 _MAX_DETECTION_ASSETS = 100_000
+_MAX_COLLECTION_CHECKPOINT_BYTES = 2_000_000
 _RUNTIME_RESPONSE_TARGET_KINDS = {
     "disable_agent_runtime": "ai_agent",
     "revoke_tool_access": "ai_tool",
     "block_model": "ai_model",
     "rotate_execution_identity": "identity",
 }
+
+
+class GatewayConnectionJobCooldown(Exception):
+    """A fresh gateway job is too soon after the previous completed action."""
+
+
+def _github_incomplete_retry_seed(
+    tenant_id: str, target: dict[str, Any], previous: dict[str, Any] | None
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Retain historical complete results without changing the saved connection.
+
+    Called under the provider row lock. The full installation/scope/repository
+    identity must still match; client-provided repository lists are never used.
+    Affected repositories have no retained pin, so the retry reads their current
+    default revision. Retained results are explicitly historical, not fresh reads.
+    """
+    from copy import deepcopy
+
+    from denali.connectors.github_repository import (
+        _validated_checkpoint,
+        github_collection_boundary_hash,
+    )
+
+    if not previous:
+        raise ValueError("no compatible collection checkpoint")
+    selected = target.get("configuration", {}).get("repositories", [])
+    try:
+        saved = _validated_checkpoint(
+            previous, github_collection_boundary_hash(tenant_id, target), selected
+        )
+    except (ValueError, RuntimeError) as error:
+        raise ValueError("no compatible collection checkpoint") from error
+    retained = {
+        key: deepcopy(value) for key, value in saved["repositories"].items()
+        if value.get("result", {}).get("state") == "complete"
+    }
+    if len(retained) == len(selected):
+        raise ValueError("no incomplete repositories")
+    retained_ids = sorted(int(key) for key in retained)
+    checkpoint = {
+        "boundary_hash": saved["boundary_hash"],
+        "repository_count": len(selected),
+        "repositories": retained,
+        "retained_repository_ids": retained_ids,
+    }
+    result = {
+        "connection_id": str(target["id"]), "state": "running",
+        "repository_count": len(selected), "selected_repository_count": len(selected),
+        "completed_repository_count": len(retained),
+        "repositories": [value["result"] for value in retained.values()],
+        "failed_count": 0, "partial_count": 0,
+        "retained_repository_count": len(retained),
+        "retry_repository_count": len(selected) - len(retained),
+        "refreshed_repository_count": 0,
+    }
+    return checkpoint, result
+
+
+def _collection_checkpoint_json(value: dict[str, Any]) -> str:
+    if not isinstance(value, dict):
+        raise ValueError("collection checkpoint must be an object")
+    try:
+        encoded = json.dumps(value, allow_nan=False, separators=(",", ":"))
+    except (TypeError, ValueError):
+        raise ValueError("collection checkpoint must contain JSON metadata") from None
+    if len(encoded.encode()) > _MAX_COLLECTION_CHECKPOINT_BYTES:
+        raise ValueError("collection checkpoint metadata exceeds its safety limit")
+    return encoded
+
+
+def _collection_delay(delay_seconds: int) -> None:
+    if type(delay_seconds) is not int or not 0 <= delay_seconds <= 86_400:
+        raise ValueError("invalid collection continuation delay")
+
+
+def _collection_progress(active: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Expose only aggregate counters, never the private resumable checkpoint."""
+
+    if active is None or not isinstance(active.get("result"), dict):
+        return None
+    result = active["result"]
+    progress: dict[str, Any] = {"state": "running"}
+    if active.get("id") is not None:
+        progress["job_id"] = str(active["id"])
+    for key in (
+        "repository_count",
+        "completed_repository_count",
+        "failed_count",
+        "partial_count",
+        "github_requests",
+        "github_request_limit",
+        "retained_repository_count",
+        "retry_repository_count",
+        "refreshed_repository_count",
+    ):
+        value = result.get(key)
+        if type(value) is int and 0 <= value <= 50_000_000:
+            progress[key] = value
+    delay = max(0, math.ceil((active["available_at"] - datetime.now(UTC)).total_seconds()))
+    progress.update(
+        resume_pending=active["state"] == "queued",
+        retry_after_seconds=delay,
+        updated_at=active["updated_at"].isoformat(),
+        continuation_count=active["continuation_count"],
+    )
+    return progress
 
 
 def _activity_session_key(batch: ActivityBatch, activity: Any) -> str | None:
@@ -108,19 +216,20 @@ def _connection_response(row: dict[str, Any]) -> dict[str, Any]:
     credential_reference: dict[str, Any] = {"type": credential_type}
     if credential_type == "aws_assume_role":
         credential_reference["role_arn"] = internal_reference["role_arn"]
-    elif credential_type == "platform_shared_aws":
+    elif credential_type in {
+        "platform_shared_aws",
+        "platform_shared_gcp",
+        "platform_shared_github",
+        "platform_shared_google_workspace",
+        "platform_shared_azure",
+        "platform_shared_entra",
+        "platform_shared_azure_repos",
+    }:
         credential_reference["platform_connection_id"] = internal_reference[
             "platform_connection_id"
         ]
-    elif credential_type in {"platform_shared_azure", "platform_shared_entra"}:
-        credential_reference["platform_connection_id"] = internal_reference[
-            "platform_connection_id"
-        ]
-    elif credential_type == "platform_shared_github":
-        credential_reference["platform_connection_id"] = internal_reference[
-            "platform_connection_id"
-        ]
-        credential_reference["installation_id"] = internal_reference["installation_id"]
+        if credential_type == "platform_shared_github":
+            credential_reference["installation_id"] = internal_reference["installation_id"]
     elif credential_type == "azure_multitenant_app":
         credential_reference["client_id"] = internal_reference["client_id"]
         if internal_reference.get("service_principal_id"):
@@ -208,6 +317,125 @@ def _deployment_identity_from_attributes(
 class PostgresInventoryRepository:
     def __init__(self, dsn: str):
         self._dsn = dsn
+        self._collection_claim: tuple[str, int] | None = None
+
+    def for_collection_claim(self, job_id: str, attempt_count: int) -> PostgresInventoryRepository:
+        """Fence GitHub evidence transactions to one live durable worker generation."""
+
+        if type(attempt_count) is not int or attempt_count < 1:
+            raise ValueError("invalid collection claim generation")
+        scoped = PostgresInventoryRepository(self._dsn)
+        scoped._collection_claim = (job_id, attempt_count)
+        return scoped
+
+    def _assert_collection_claim(
+        self, connection: psycopg.Connection[Any], tenant_id: str, connection_id: str
+    ) -> None:
+        if self._collection_claim is None:
+            return
+        job_id, generation = self._collection_claim
+        # Match queue/disable lock order: provider first, then job. Holding both
+        # locks through ingestion prevents a stale worker from committing writes.
+        provider = connection.execute(
+            """
+            SELECT id FROM provider_connection
+            WHERE tenant_id = %s::uuid AND id = %s::uuid
+              AND provider = 'github' AND lifecycle_state = 'active'
+            FOR SHARE
+            """,
+            (tenant_id, connection_id),
+        ).fetchone()
+        current = (
+            None
+            if provider is None
+            else connection.execute(
+                """
+            SELECT id FROM connection_collection_job
+            WHERE id = %s::uuid AND tenant_id = %s::uuid AND connection_id = %s::uuid
+              AND collection_kind = 'github_source' AND state = 'running'
+              AND attempt_count = %s AND lease_expires_at > now()
+              AND created_at > now() - interval '48 hours'
+            FOR UPDATE
+            """,
+                (job_id, tenant_id, connection_id, generation),
+            ).fetchone()
+        )
+        if current is None:
+            raise RuntimeError("collection worker claim is no longer current")
+
+    def claim_gateway_connection_action(
+        self,
+        tenant_id: str,
+        *,
+        idempotency_key: str,
+        request_hash: str,
+        actor: str,
+        action_kind: str,
+        connection_id: str | None,
+    ) -> tuple[bool, dict[str, Any]]:
+        """Reserve before side effects; crash/timeout never permits duplicate execution."""
+
+        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+            with connection.transaction():
+                inserted = connection.execute(
+                    """
+                    INSERT INTO gateway_connection_action
+                        (tenant_id, idempotency_key, request_hash, actor_user_id,
+                         action_kind, connection_id)
+                    VALUES (%s::uuid, %s, %s, %s, %s, %s::uuid)
+                    ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
+                    RETURNING connection_id, state, status_code
+                    """,
+                    (tenant_id, idempotency_key, request_hash, actor, action_kind, connection_id),
+                ).fetchone()
+                if inserted is not None:
+                    return True, dict(inserted)
+                previous = connection.execute(
+                    """
+                    SELECT request_hash, actor_user_id, action_kind,
+                           connection_id, state, status_code
+                    FROM gateway_connection_action
+                    WHERE tenant_id = %s::uuid AND idempotency_key = %s
+                    """,
+                    (tenant_id, idempotency_key),
+                ).fetchone()
+                if previous is None or (
+                    previous["request_hash"] != request_hash
+                    or previous["actor_user_id"] != actor
+                    or previous["action_kind"] != action_kind
+                ):
+                    raise ValueError("idempotency key was already used for another action")
+                return False, dict(previous)
+
+    def finish_gateway_connection_action(
+        self,
+        tenant_id: str,
+        *,
+        idempotency_key: str,
+        request_hash: str,
+        connection_id: str | None,
+        status_code: int,
+    ) -> None:
+        """Persist identifiers and outcome only; never the action input or response."""
+
+        with psycopg.connect(self._dsn) as connection:
+            connection.execute(
+                """
+                UPDATE gateway_connection_action
+                SET state = %s, status_code = %s,
+                    connection_id = COALESCE(%s::uuid, connection_id), completed_at = now()
+                WHERE tenant_id = %s::uuid AND idempotency_key = %s
+                  AND request_hash = %s AND state = 'claimed'
+                """,
+                (
+                    "completed" if status_code < 400 else "failed",
+                    status_code,
+                    connection_id,
+                    tenant_id,
+                    idempotency_key,
+                    request_hash,
+                ),
+            )
 
     def resolve_tenant(self, clerk_organization_id: str) -> str:
         """Return the stable Denali UUID for an authenticated Clerk organization."""
@@ -241,6 +469,7 @@ class PostgresInventoryRepository:
 
         with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
             with connection.transaction():
+                self._assert_collection_claim(connection, tenant_id, batch.connection_id)
                 _lock_tenant_evidence_mutation(connection, tenant_id)
                 self._insert_run(connection, tenant_id, batch)
                 asset_ids: dict[AssetRef, str] = {}
@@ -311,6 +540,7 @@ class PostgresInventoryRepository:
 
         with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
             with connection.transaction():
+                self._assert_collection_claim(connection, tenant_id, batch.connection_id)
                 _lock_tenant_evidence_mutation(connection, tenant_id)
                 self._insert_run(connection, tenant_id, batch)
                 persisted_findings = 0
@@ -936,13 +1166,9 @@ class PostgresInventoryRepository:
                 if snapshot.truncated:
                     sign_in_coverage = self._partial_if_complete(sign_in_coverage)
                     consent_coverage = self._partial_if_complete(consent_coverage)
-                    model_activity_coverage = self._partial_if_complete(
-                        model_activity_coverage
-                    )
+                    model_activity_coverage = self._partial_if_complete(model_activity_coverage)
                     aws_runtime_coverage = self._partial_if_complete(aws_runtime_coverage)
-                    aws_model_drift_coverage = self._partial_if_complete(
-                        aws_model_drift_coverage
-                    )
+                    aws_model_drift_coverage = self._partial_if_complete(aws_model_drift_coverage)
                     aws_tool_coverage = self._partial_if_complete(aws_tool_coverage)
                 evaluations = (
                     evaluate_repeated_failed_ai_signins(snapshot, coverage_state=sign_in_coverage),
@@ -2220,7 +2446,9 @@ class PostgresInventoryRepository:
             )
         return targets
 
-    def code_to_cloud_deployments(self, tenant_id: str) -> list[dict[str, Any]]:
+    def code_to_cloud_deployments(
+        self, tenant_id: str, *, limit: int | None = None, offset: int = 0
+    ) -> list[dict[str, Any]]:
         """Return proven repository-to-workload links and their runtime context."""
 
         with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
@@ -2684,13 +2912,17 @@ class PostgresInventoryRepository:
                   AND workload.kind = 'ai_workload' AND repository.kind = 'code_repository'
                   AND workload.lifecycle_state = 'active'
                   AND repository.lifecycle_state = 'active'
-                ORDER BY repository_view.display_name, workload_view.display_name
+                ORDER BY repository_view.display_name, workload_view.display_name,
+                         deployment.id
+                LIMIT %s OFFSET %s
                 """,
-                (tenant_id,),
+                (tenant_id, limit, offset),
             ).fetchall()
         return [dict(row) for row in rows]
 
-    def code_to_cloud_observations(self, tenant_id: str) -> list[dict[str, Any]]:
+    def code_to_cloud_observations(
+        self, tenant_id: str, *, limit: int | None = None, offset: int = 0
+    ) -> list[dict[str, Any]]:
         """Return latest source-collection and correlation disposition per repository."""
 
         with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
@@ -2754,9 +2986,10 @@ class PostgresInventoryRepository:
                            combined.source_collected_at,
                            combined.analysis_collected_at
                          ) DESC NULLS LAST,
-                         repository_natural_key
+                         repository_natural_key, combined.connection_id, combined.scope
+                LIMIT %s OFFSET %s
                 """,
-                (tenant_id, tenant_id, tenant_id),
+                (tenant_id, tenant_id, tenant_id, limit, offset),
             ).fetchall()
         return [dict(row) for row in rows]
 
@@ -2772,6 +3005,15 @@ class PostgresInventoryRepository:
 
         with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
             with connection.transaction():
+                target = connection.execute(
+                    """
+                    SELECT lifecycle_state FROM provider_connection
+                    WHERE tenant_id = %s::uuid AND id = %s::uuid FOR UPDATE
+                    """,
+                    (tenant_id, connection_id),
+                ).fetchone()
+                if target is None or target["lifecycle_state"] != "active":
+                    raise ValueError("connection is no longer active")
                 connection.execute(
                     """
                     UPDATE connection_validation_job
@@ -2820,6 +3062,205 @@ class PostgresInventoryRepository:
         if active is None:
             raise RuntimeError("unable to create or find the connection validation job")
         return dict(active), False
+
+    def create_gateway_connection_job_idempotent(
+        self,
+        tenant_id: str,
+        connection_id: str,
+        *,
+        job_type: str,
+        collection_kind: str | None,
+        actor: str,
+        idempotency_key: str,
+    ) -> tuple[dict[str, Any], bool]:
+        """Atomically audit and queue at most one job for a confirmed gateway action.
+
+        The returned boolean requests dispatch for a queued job without a Modal
+        call ID, including recovery after an API crash. Duplicate deliveries are
+        safe under the durable worker claim. Receipts remain immutable.
+        """
+
+        if job_type not in {"validation", "collection"} or (
+            (job_type == "validation") != (collection_kind is None)
+        ):
+            raise ValueError("unsupported connection job action")
+        table = (
+            "connection_validation_job" if job_type == "validation" else "connection_collection_job"
+        )
+        request_hash = hashlib.sha256(
+            json.dumps(
+                [actor, connection_id, job_type, collection_kind],
+                separators=(",", ":"),
+            ).encode()
+        ).hexdigest()
+        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+            with connection.transaction():
+                connection.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                    (f"denali-gateway-connection-key:{tenant_id}:{idempotency_key}",),
+                )
+                previous = connection.execute(
+                    """
+                    SELECT request_hash, result FROM gateway_connection_job_action
+                    WHERE tenant_id = %s::uuid AND idempotency_key = %s
+                    """,
+                    (tenant_id, idempotency_key),
+                ).fetchone()
+                if previous is not None:
+                    if previous["request_hash"] != request_hash:
+                        raise ValueError("idempotency key was already used for another action")
+                    result = dict(previous["result"])
+                    job = connection.execute(
+                        f"""
+                        SELECT state, modal_call_id FROM {table}
+                        WHERE tenant_id = %s::uuid AND id = %s::uuid
+                        """,
+                        (tenant_id, result["job_id"]),
+                    ).fetchone()
+                    if job is None:
+                        raise ValueError("connection job is unavailable")
+                    if job["state"] == "failed":
+                        raise ValueError(
+                            "connection job failed; retry with a new key after cooldown"
+                        )
+                    return result, job["state"] == "queued" and not job["modal_call_id"]
+                connection.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                    (
+                        f"denali-gateway-connection-target:{tenant_id}:"
+                        f"{connection_id}:{job_type}:{collection_kind or ''}",
+                    ),
+                )
+                target = connection.execute(
+                    """
+                    SELECT lifecycle_state FROM provider_connection
+                    WHERE tenant_id = %s::uuid AND id = %s::uuid FOR UPDATE
+                    """,
+                    (tenant_id, connection_id),
+                ).fetchone()
+                if target is None or target["lifecycle_state"] != "active":
+                    raise ValueError("connection is no longer active")
+                recent_count = connection.execute(
+                    """
+                    SELECT count(*) AS total FROM gateway_connection_job_action
+                    WHERE tenant_id = %s::uuid AND connection_id = %s::uuid
+                      AND job_type = %s AND collection_kind IS NOT DISTINCT FROM %s
+                      AND created_at > now() - interval '5 minutes'
+                    """,
+                    (tenant_id, connection_id, job_type, collection_kind),
+                ).fetchone()["total"]
+                if recent_count >= 10:
+                    raise GatewayConnectionJobCooldown()
+                kind_filter = "" if collection_kind is None else "AND collection_kind = %s"
+                job_params: tuple[Any, ...] = (
+                    (tenant_id, connection_id)
+                    if collection_kind is None
+                    else (tenant_id, connection_id, collection_kind)
+                )
+                if collection_kind != "github_source":
+                    connection.execute(
+                        f"""
+                        UPDATE {table}
+                        SET state = 'failed', completed_at = now(), lease_expires_at = NULL,
+                            error_summary = CASE WHEN state = 'queued'
+                              THEN 'Job dispatch timed out.' ELSE 'Worker lease expired.' END
+                        WHERE tenant_id = %s::uuid AND connection_id = %s::uuid
+                          {kind_filter}
+                          AND ((state = 'running' AND lease_expires_at < now())
+                            OR (state = 'queued' AND created_at < now() - interval '30 minutes'))
+                        """,
+                        job_params,
+                    )
+                active = connection.execute(
+                    f"""
+                    SELECT id, state, modal_call_id FROM {table}
+                    WHERE tenant_id = %s::uuid AND connection_id = %s::uuid
+                      {kind_filter} AND state IN ('queued', 'running')
+                    ORDER BY created_at DESC LIMIT 1
+                    """,
+                    job_params,
+                ).fetchone()
+                created = False
+                if active is None:
+                    # A finished scan cannot be restarted with a fresh key in a
+                    # tight loop. Existing browser/scheduled jobs are unaffected.
+                    recent = connection.execute(
+                        """
+                        SELECT 1 FROM gateway_connection_job_action
+                        WHERE tenant_id = %s::uuid AND connection_id = %s::uuid
+                          AND job_type = %s AND collection_kind IS NOT DISTINCT FROM %s
+                          AND created_at > now() - interval '5 minutes'
+                        LIMIT 1
+                        """,
+                        (tenant_id, connection_id, job_type, collection_kind),
+                    ).fetchone()
+                    if recent is not None:
+                        raise GatewayConnectionJobCooldown()
+                    if job_type == "validation":
+                        active = connection.execute(
+                            """
+                            INSERT INTO connection_validation_job
+                              (tenant_id, connection_id, wait_for_credentials, wait_for_healthy)
+                            VALUES (%s::uuid, %s::uuid, false, false)
+                            ON CONFLICT (tenant_id, connection_id)
+                              WHERE state IN ('queued', 'running') DO NOTHING
+                            RETURNING id, state, modal_call_id
+                            """,
+                            (tenant_id, connection_id),
+                        ).fetchone()
+                    else:
+                        active = connection.execute(
+                            """
+                            INSERT INTO connection_collection_job
+                              (tenant_id, connection_id, collection_kind)
+                            VALUES (%s::uuid, %s::uuid, %s)
+                            ON CONFLICT (tenant_id, connection_id, collection_kind)
+                              WHERE state IN ('queued', 'running') DO NOTHING
+                            RETURNING id, state, modal_call_id
+                            """,
+                            (tenant_id, connection_id, collection_kind),
+                        ).fetchone()
+                    created = active is not None
+                    if active is None:
+                        active = connection.execute(
+                            f"""
+                            SELECT id, state, modal_call_id FROM {table}
+                            WHERE tenant_id = %s::uuid AND connection_id = %s::uuid
+                              {kind_filter} AND state IN ('queued', 'running')
+                            ORDER BY created_at DESC LIMIT 1
+                            """,
+                            job_params,
+                        ).fetchone()
+                if active is None:
+                    raise RuntimeError("unable to create or find the connection job")
+                result: dict[str, Any] = {
+                    "status": "started" if created else "already_running",
+                    "connection_id": connection_id,
+                    "job_id": str(active["id"]),
+                    "job_type": job_type,
+                }
+                if collection_kind is not None:
+                    result["collection_kind"] = collection_kind
+                connection.execute(
+                    """
+                    INSERT INTO gateway_connection_job_action
+                      (tenant_id, idempotency_key, request_hash, actor_user_id,
+                       connection_id, job_type, collection_kind, job_id, result)
+                    VALUES (%s::uuid, %s, %s, %s, %s::uuid, %s, %s, %s::uuid, %s::jsonb)
+                    """,
+                    (
+                        tenant_id,
+                        idempotency_key,
+                        request_hash,
+                        actor,
+                        connection_id,
+                        job_type,
+                        collection_kind,
+                        str(active["id"]),
+                        json.dumps(result),
+                    ),
+                )
+                return result, active["state"] == "queued" and not active["modal_call_id"]
 
     def claim_connection_validation_job(
         self, job_id: str, *, lease_seconds: int
@@ -2875,6 +3316,33 @@ class PostgresInventoryRepository:
                 """,
                 (summary[:500], job_id),
             )
+
+    def connection_job_status(
+        self, tenant_id: str, connection_id: str, job_id: str, *, job_type: str
+    ) -> dict[str, Any] | None:
+        """Read one durable job's identity/state; never its call ID, errors or result."""
+        if job_type == "validation":
+            query = """
+                SELECT id AS job_id, connection_id, 'validation' AS job_type,
+                       NULL::text AS collection_kind, state, attempt_count,
+                       created_at, started_at, completed_at,
+                       CASE WHEN state = 'failed' THEN 'job_failed' END AS error_code
+                FROM connection_validation_job
+                WHERE tenant_id = %s::uuid AND connection_id = %s::uuid AND id = %s::uuid
+                """
+        elif job_type == "collection":
+            query = """
+                SELECT id AS job_id, connection_id, 'collection' AS job_type,
+                       collection_kind, state, attempt_count,
+                       created_at, started_at, completed_at,
+                       CASE WHEN state = 'failed' THEN 'job_failed' END AS error_code
+                FROM connection_collection_job
+                WHERE tenant_id = %s::uuid AND connection_id = %s::uuid AND id = %s::uuid
+                """
+        else:
+            raise ValueError("unsupported connection job type")
+        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+            return connection.execute(query, (tenant_id, connection_id, job_id)).fetchone()
 
     def connection_validation_job_state(self, tenant_id: str, connection_id: str) -> str:
         return str(self.connection_validation_status(tenant_id, connection_id)["state"])
@@ -2934,11 +3402,51 @@ class PostgresInventoryRepository:
         connection_id: str,
         *,
         collection_kind: str,
+        retry_incomplete: bool = False,
+        retry_of: str | None = None,
     ) -> tuple[dict[str, Any], bool]:
         """Create one durable active collection job for a connection and collection kind."""
 
+        if type(retry_incomplete) is not bool or (
+            retry_incomplete and collection_kind != "github_source"
+        ):
+            raise ValueError("incomplete retry is available only for GitHub source collection")
         with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
             with connection.transaction():
+                target = connection.execute(
+                    """
+                    SELECT * FROM provider_connection
+                    WHERE tenant_id = %s::uuid AND id = %s::uuid FOR UPDATE
+                    """,
+                    (tenant_id, connection_id),
+                ).fetchone()
+                if target is None or target["lifecycle_state"] != "active":
+                    raise ValueError("connection is no longer active")
+                checkpoint: dict[str, Any] = {}
+                initial_result: dict[str, Any] = {}
+                if retry_incomplete:
+                    active = connection.execute(
+                        """SELECT * FROM connection_collection_job
+                           WHERE tenant_id = %s::uuid AND connection_id = %s::uuid
+                             AND collection_kind = 'github_source'
+                             AND state IN ('queued', 'running') LIMIT 1""",
+                        (tenant_id, connection_id),
+                    ).fetchone()
+                    if active is not None:
+                        return dict(active), False
+                    previous = connection.execute(
+                        """SELECT id, checkpoint FROM connection_collection_job
+                           WHERE tenant_id = %s::uuid AND connection_id = %s::uuid
+                             AND collection_kind = 'github_source'
+                             AND state IN ('succeeded', 'failed')
+                           ORDER BY created_at DESC, id DESC LIMIT 1""",
+                        (tenant_id, connection_id),
+                    ).fetchone()
+                    if previous is None or str(previous["id"]) != retry_of:
+                        raise ValueError("retry result is no longer current")
+                    checkpoint, initial_result = _github_incomplete_retry_seed(
+                        tenant_id, dict(target), previous["checkpoint"]
+                    )
                 connection.execute(
                     """
                     UPDATE connection_collection_job
@@ -2949,6 +3457,7 @@ class PostgresInventoryRepository:
                         END
                     WHERE tenant_id = %s::uuid AND connection_id = %s::uuid
                       AND collection_kind = %s
+                      AND collection_kind <> 'github_source'
                       AND (
                         (state = 'running' AND lease_expires_at < now())
                         OR (state = 'queued' AND created_at < now() - interval '30 minutes')
@@ -2959,14 +3468,16 @@ class PostgresInventoryRepository:
                 row = connection.execute(
                     """
                     INSERT INTO connection_collection_job
-                      (tenant_id, connection_id, collection_kind)
-                    VALUES (%s::uuid, %s::uuid, %s)
+                      (tenant_id, connection_id, collection_kind, checkpoint, result)
+                    VALUES (%s::uuid, %s::uuid, %s, %s::jsonb, %s::jsonb)
                     ON CONFLICT (tenant_id, connection_id, collection_kind)
                       WHERE state IN ('queued', 'running')
                     DO NOTHING
                     RETURNING *
                     """,
-                    (tenant_id, connection_id, collection_kind),
+                    (tenant_id, connection_id, collection_kind,
+                     _collection_checkpoint_json(checkpoint),
+                     _collection_checkpoint_json(initial_result)),
                 ).fetchone()
                 if row is not None:
                     return dict(row), True
@@ -3122,23 +3633,291 @@ class PostgresInventoryRepository:
     def claim_connection_collection_job(
         self, job_id: str, *, lease_seconds: int
     ) -> dict[str, Any] | None:
+        if type(lease_seconds) is not int or not 1 <= lease_seconds <= 86_400:
+            raise ValueError("invalid collection worker lease")
         with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+            # The provider lock precedes the job lock, as in evidence writes and
+            # disable. Other providers retain their established claim behavior.
+            provider = connection.execute(
+                """
+                SELECT provider.id, provider.provider, provider.lifecycle_state, job.collection_kind
+                FROM provider_connection provider
+                JOIN connection_collection_job job
+                  ON job.tenant_id = provider.tenant_id AND job.connection_id = provider.id
+                WHERE job.id = %s::uuid
+                FOR SHARE OF provider
+                """,
+                (job_id,),
+            ).fetchone()
+            if provider is None:
+                return None
+            if provider["collection_kind"] == "github_source" and provider["provider"] != "github":
+                connection.execute(
+                    """
+                    UPDATE connection_collection_job
+                    SET state = 'failed', completed_at = now(), updated_at = now(),
+                        lease_expires_at = NULL,
+                        error_summary =
+                          'Collection kind does not belong to the connection provider.'
+                    WHERE id = %s::uuid AND collection_kind = 'github_source'
+                      AND state IN ('queued', 'running')
+                    """,
+                    (job_id,),
+                )
+                return None
+            connection.execute(
+                """
+                UPDATE connection_collection_job
+                SET state = 'failed', completed_at = now(), updated_at = now(),
+                    lease_expires_at = NULL,
+                    error_summary = 'GitHub collection exceeded its resumable run window.'
+                WHERE id = %s::uuid AND collection_kind = 'github_source'
+                  AND state IN ('queued', 'running')
+                  AND created_at <= now() - interval '48 hours'
+                """,
+                (job_id,),
+            )
+            if provider["lifecycle_state"] != "active":
+                connection.execute(
+                    """
+                    UPDATE connection_collection_job
+                    SET state = 'failed', completed_at = now(), updated_at = now(),
+                        lease_expires_at = NULL,
+                        error_summary = 'Connection is unavailable for collection.'
+                    WHERE id = %s::uuid AND collection_kind = 'github_source'
+                      AND state IN ('queued', 'running')
+                    """,
+                    (job_id,),
+                )
+            connection.execute(
+                """
+                UPDATE connection_collection_job
+                SET state = 'failed', completed_at = now(), updated_at = now(),
+                    lease_expires_at = NULL, retry_count = retry_count + 1,
+                    error_summary = 'Collection worker lease repeatedly expired.'
+                WHERE id = %s::uuid AND collection_kind = 'github_source'
+                  AND state = 'running' AND lease_expires_at < now() AND retry_count >= 2
+                """,
+                (job_id,),
+            )
             row = connection.execute(
                 """
                 UPDATE connection_collection_job
                 SET state = 'running', started_at = COALESCE(started_at, now()),
                     attempt_count = attempt_count + 1,
+                    retry_count = retry_count + CASE
+                      WHEN collection_kind = 'github_source' AND state = 'running' THEN 1
+                      ELSE 0 END,
+                    updated_at = now(),
                     lease_expires_at = now() + make_interval(secs => %s)
                 WHERE id = %s::uuid
+                  AND available_at <= now()
+                  AND (collection_kind <> 'github_source' OR %s)
                   AND (
                     state = 'queued'
                     OR (state = 'running' AND lease_expires_at < now())
                   )
                 RETURNING *
                 """,
-                (lease_seconds, job_id),
+                (lease_seconds, job_id, provider["lifecycle_state"] == "active"),
             ).fetchone()
         return None if row is None else dict(row)
+
+    def collection_job_is_current(self, job_id: str, attempt_count: int) -> bool:
+        with psycopg.connect(self._dsn) as connection:
+            row = connection.execute(
+                """
+                SELECT 1 FROM connection_collection_job job
+                JOIN provider_connection provider
+                  ON provider.tenant_id = job.tenant_id AND provider.id = job.connection_id
+                WHERE job.id = %s::uuid AND job.attempt_count = %s
+                  AND job.collection_kind = 'github_source' AND job.state = 'running'
+                  AND job.lease_expires_at > now()
+                  AND job.created_at > now() - interval '48 hours'
+                  AND provider.provider = 'github' AND provider.lifecycle_state = 'active'
+                """,
+                (job_id, attempt_count),
+            ).fetchone()
+        return row is not None
+
+    def _update_resumable_collection(
+        self, job_id: str, attempt_count: int, assignments: str, params: tuple[Any, ...]
+    ) -> dict[str, Any] | None:
+        if type(attempt_count) is not int or attempt_count < 1:
+            raise ValueError("invalid collection claim generation")
+        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+            provider = connection.execute(
+                """
+                SELECT provider.id FROM provider_connection provider
+                JOIN connection_collection_job job
+                  ON provider.tenant_id = job.tenant_id AND provider.id = job.connection_id
+                WHERE job.id = %s::uuid AND provider.provider = 'github'
+                  AND provider.lifecycle_state = 'active'
+                FOR SHARE OF provider
+                """,
+                (job_id,),
+            ).fetchone()
+            if provider is None:
+                return None
+            return connection.execute(
+                f"""
+                UPDATE connection_collection_job
+                SET {assignments}, updated_at = now()
+                WHERE id = %s::uuid AND collection_kind = 'github_source'
+                  AND state = 'running' AND attempt_count = %s AND lease_expires_at > now()
+                  AND created_at > now() - interval '48 hours'
+                RETURNING state
+                """,
+                (*params, job_id, attempt_count),
+            ).fetchone()
+
+    def save_collection_checkpoint(
+        self, job_id: str, attempt_count: int, checkpoint: dict[str, Any]
+    ) -> bool:
+        encoded = _collection_checkpoint_json(checkpoint)
+        repositories = checkpoint.get("repositories")
+        completed = [
+            value["result"]
+            for value in (repositories.values() if isinstance(repositories, dict) else ())
+            if isinstance(value, dict)
+            and isinstance(value.get("result"), dict)
+            and value["result"].get("state") in {"complete", "partial", "failed"}
+        ]
+        return (
+            self._update_resumable_collection(
+                job_id,
+                attempt_count,
+                """checkpoint = %s::jsonb,
+               retry_count = CASE WHEN %s >
+                 COALESCE((result->>'completed_repository_count')::int, 0)
+                 THEN 0 ELSE retry_count END,
+               result = COALESCE(result, '{}'::jsonb) || jsonb_build_object(
+                 'state', 'running', 'completed_repository_count', %s::int,
+                 'failed_count', %s::int, 'partial_count', %s::int,
+                 'repository_count', (
+                   SELECT CASE WHEN jsonb_typeof(configuration->'repositories') = 'array'
+                     THEN jsonb_array_length(configuration->'repositories') ELSE 0 END
+                   FROM provider_connection
+                   WHERE tenant_id = connection_collection_job.tenant_id
+                     AND id = connection_collection_job.connection_id))""",
+                (
+                    encoded,
+                    len(completed),
+                    len(completed),
+                    sum(item.get("state") == "failed" for item in completed),
+                    sum(item.get("state") == "partial" for item in completed),
+                ),
+            )
+            is not None
+        )
+
+    def defer_connection_collection_job(
+        self,
+        job_id: str,
+        attempt_count: int,
+        checkpoint: dict[str, Any],
+        result: dict[str, Any],
+        delay_seconds: int = 0,
+    ) -> bool:
+        _collection_delay(delay_seconds)
+        return (
+            self._update_resumable_collection(
+                job_id,
+                attempt_count,
+                """checkpoint = %s::jsonb, result = %s::jsonb, state = 'queued',
+               continuation_count = continuation_count + 1,
+               available_at = now() + make_interval(secs => %s),
+               lease_expires_at = NULL, modal_call_id = NULL, error_summary = NULL""",
+                (
+                    _collection_checkpoint_json(checkpoint),
+                    _collection_checkpoint_json(result),
+                    delay_seconds,
+                ),
+            )
+            is not None
+        )
+
+    def complete_resumable_collection_job(
+        self, job_id: str, attempt_count: int, result: dict[str, Any]
+    ) -> bool:
+        return (
+            self._update_resumable_collection(
+                job_id,
+                attempt_count,
+                """state = 'succeeded', result = %s::jsonb, completed_at = now(),
+               lease_expires_at = NULL, error_summary = NULL""",
+                (_collection_checkpoint_json(result),),
+            )
+            is not None
+        )
+
+    def retry_resumable_collection_job(
+        self,
+        job_id: str,
+        attempt_count: int,
+        summary: str,
+        *,
+        max_attempts: int = 3,
+        delay_seconds: int = 30,
+    ) -> bool:
+        if type(max_attempts) is not int or not 1 <= max_attempts <= 5:
+            raise ValueError("collection attempts must be between 1 and 5")
+        _collection_delay(delay_seconds)
+        row = self._update_resumable_collection(
+            job_id,
+            attempt_count,
+            """retry_count = retry_count + 1,
+               state = CASE WHEN retry_count + 1 < %s THEN 'queued' ELSE 'failed' END,
+               completed_at = CASE WHEN retry_count + 1 < %s THEN NULL ELSE now() END,
+               available_at = now() + make_interval(secs => %s),
+               lease_expires_at = NULL, modal_call_id = NULL, error_summary = %s""",
+            (max_attempts, max_attempts, delay_seconds, summary[:500]),
+        )
+        return row is not None and row["state"] == "queued"
+
+    def list_due_github_collection_jobs(self, *, limit: int = 100) -> list[str]:
+        """Identifier-only recovery for lost dispatches and expired worker leases."""
+
+        if type(limit) is not int or not 1 <= limit <= 500:
+            raise ValueError("collection recovery limit must be between 1 and 500")
+        with psycopg.connect(self._dsn) as connection:
+            connection.execute(
+                """
+                UPDATE connection_collection_job job
+                SET state = 'failed', completed_at = now(), updated_at = now(),
+                    lease_expires_at = NULL,
+                    error_summary = CASE WHEN job.created_at <= now() - interval '48 hours'
+                      THEN 'GitHub collection exceeded its resumable run window.'
+                      ELSE 'Connection is unavailable for collection.' END
+                WHERE job.id IN (
+                  SELECT candidate.id FROM connection_collection_job candidate
+                  JOIN provider_connection provider
+                    ON provider.tenant_id = candidate.tenant_id
+                    AND provider.id = candidate.connection_id
+                  WHERE candidate.collection_kind = 'github_source'
+                    AND candidate.state IN ('queued', 'running')
+                    AND (provider.lifecycle_state <> 'active' OR provider.provider <> 'github'
+                      OR candidate.created_at <= now() - interval '48 hours')
+                  ORDER BY candidate.updated_at, candidate.id LIMIT %s
+                ) AND job.state IN ('queued', 'running')
+                """,
+                (limit,),
+            )
+            rows = connection.execute(
+                """
+                SELECT job.id FROM connection_collection_job job
+                JOIN provider_connection provider
+                  ON provider.tenant_id = job.tenant_id AND provider.id = job.connection_id
+                WHERE job.collection_kind = 'github_source' AND available_at <= now()
+                  AND job.created_at > now() - interval '48 hours'
+                  AND provider.provider = 'github' AND provider.lifecycle_state = 'active'
+                  AND (job.state = 'queued'
+                    OR (job.state = 'running' AND job.lease_expires_at < now()))
+                ORDER BY job.available_at, job.updated_at, job.id LIMIT %s
+                """,
+                (limit,),
+            ).fetchall()
+        return [str(row[0]) for row in rows]
 
     def set_connection_collection_call_id(self, job_id: str, call_id: str) -> None:
         with psycopg.connect(self._dsn) as connection:
@@ -3208,6 +3987,7 @@ class PostgresInventoryRepository:
                     END
                 WHERE tenant_id = %s::uuid AND connection_id = %s::uuid
                   AND collection_kind = %s
+                  AND collection_kind <> 'github_source'
                   AND (
                     (state = 'running' AND lease_expires_at < now())
                     OR (state = 'queued' AND created_at < now() - interval '30 minutes')
@@ -3217,7 +3997,8 @@ class PostgresInventoryRepository:
             )
             active = connection.execute(
                 """
-                SELECT 1 FROM connection_collection_job
+                SELECT id, result, available_at, updated_at, continuation_count, state
+                FROM connection_collection_job
                 WHERE tenant_id = %s::uuid AND connection_id = %s::uuid
                   AND collection_kind = %s AND state IN ('queued', 'running')
                 LIMIT 1
@@ -3226,7 +4007,7 @@ class PostgresInventoryRepository:
             ).fetchone()
             latest = connection.execute(
                 """
-                SELECT state, result, error_summary, completed_at
+                SELECT id, state, result, error_summary, completed_at
                 FROM connection_collection_job
                 WHERE tenant_id = %s::uuid AND connection_id = %s::uuid
                   AND collection_kind = %s AND state IN ('succeeded', 'failed')
@@ -3237,12 +4018,24 @@ class PostgresInventoryRepository:
         last_result: dict[str, Any] | None = None
         if latest is not None:
             last_result = dict(latest["result"] or {})
+            if collection_kind == "github_source":
+                last_result["job_id"] = str(latest["id"])
             last_result.setdefault("state", "failed" if latest["state"] == "failed" else "complete")
+            if collection_kind == "github_source" and latest["state"] == "failed":
+                last_result["state"] = "failed"
+                last_result["resume_pending"] = False
             if latest["error_summary"]:
                 last_result["detail"] = latest["error_summary"]
             if latest["completed_at"]:
                 last_result.setdefault("completed_at", latest["completed_at"].isoformat())
-        return {"state": "running" if active is not None else "idle", "last_result": last_result}
+                if collection_kind == "github_source" and latest["state"] == "failed":
+                    last_result["completed_at"] = latest["completed_at"].isoformat()
+        progress = _collection_progress(active) if collection_kind == "github_source" else None
+        return {
+            "state": "running" if active is not None else "idle",
+            "last_result": last_result,
+            "progress": progress,
+        }
 
     def create_vulnerability_import_job(
         self,
@@ -3258,49 +4051,160 @@ class PostgresInventoryRepository:
 
         with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
             with connection.transaction():
-                connection.execute(
-                    """
-                    UPDATE vulnerability_import_job
-                    SET state = 'failed', completed_at = now(), lease_expires_at = NULL,
-                        error_summary = CASE
-                          WHEN state = 'queued' THEN 'Import dispatch timed out.'
-                          ELSE 'Import worker lease expired.'
-                        END
-                    WHERE tenant_id = %s::uuid AND target_asset_id = %s::uuid
-                      AND (
-                        (state = 'running' AND lease_expires_at < now())
-                        OR (state = 'queued' AND created_at < now() - interval '30 minutes')
-                      )
-                    """,
-                    (tenant_id, target_asset_id),
+                row = self._create_vulnerability_import_job(
+                    connection,
+                    tenant_id,
+                    job_id=job_id,
+                    target_asset_id=target_asset_id,
+                    syft_object_key=syft_object_key,
+                    grype_object_key=grype_object_key,
+                    authoritative=authoritative,
                 )
-                row = connection.execute(
-                    """
-                    INSERT INTO vulnerability_import_job
-                      (id, tenant_id, target_asset_id, authoritative,
-                       syft_object_key, grype_object_key)
-                    SELECT %s::uuid, %s::uuid, asset.id, %s, %s, %s
-                    FROM asset
-                    WHERE asset.tenant_id = %s::uuid AND asset.id = %s::uuid
-                      AND asset.kind = 'ai_workload' AND asset.lifecycle_state = 'active'
-                    ON CONFLICT (tenant_id, target_asset_id)
-                      WHERE state IN ('queued', 'running')
-                    DO NOTHING
-                    RETURNING id, state, created_at
-                    """,
-                    (
-                        job_id,
-                        tenant_id,
-                        authoritative,
-                        syft_object_key,
-                        grype_object_key,
-                        tenant_id,
-                        target_asset_id,
-                    ),
-                ).fetchone()
         if row is None:
             raise ValueError("target workload is unavailable or already has an active import")
         return dict(row)
+
+    @staticmethod
+    def _create_vulnerability_import_job(
+        connection: psycopg.Connection[Any],
+        tenant_id: str,
+        *,
+        job_id: str,
+        target_asset_id: str,
+        syft_object_key: str,
+        grype_object_key: str,
+        authoritative: bool,
+    ) -> dict[str, Any] | None:
+        connection.execute(
+            """
+            UPDATE vulnerability_import_job
+            SET state = 'failed', completed_at = now(), lease_expires_at = NULL,
+                error_summary = CASE
+                  WHEN state = 'queued' THEN 'Import dispatch timed out.'
+                  ELSE 'Import worker lease expired.'
+                END
+            WHERE tenant_id = %s::uuid AND target_asset_id = %s::uuid
+              AND (
+                (state = 'running' AND lease_expires_at < now())
+                OR (state = 'queued' AND created_at < now() - interval '30 minutes')
+              )
+            """,
+            (tenant_id, target_asset_id),
+        )
+        return connection.execute(
+            """
+            INSERT INTO vulnerability_import_job
+              (id, tenant_id, target_asset_id, authoritative, syft_object_key, grype_object_key)
+            SELECT %s::uuid, %s::uuid, asset.id, %s, %s, %s
+            FROM asset
+            WHERE asset.tenant_id = %s::uuid AND asset.id = %s::uuid
+              AND asset.kind = 'ai_workload' AND asset.lifecycle_state = 'active'
+            ON CONFLICT (tenant_id, target_asset_id)
+              WHERE state IN ('staging', 'queued', 'running')
+            DO NOTHING
+            RETURNING id, state, created_at, modal_call_id
+            """,
+            (
+                job_id,
+                tenant_id,
+                authoritative,
+                syft_object_key,
+                grype_object_key,
+                tenant_id,
+                target_asset_id,
+            ),
+        ).fetchone()
+
+    @staticmethod
+    def _gateway_vulnerability_import_action(
+        connection: psycopg.Connection[Any],
+        tenant_id: str,
+        *,
+        idempotency_key: str,
+        request_hash: str,
+    ) -> dict[str, Any] | None:
+        row = connection.execute(
+            """
+            SELECT action.request_hash, job.id, job.state, job.modal_call_id
+            FROM gateway_vulnerability_import_action action
+            JOIN vulnerability_import_job job
+              ON job.tenant_id = action.tenant_id AND job.id = action.job_id
+            WHERE action.tenant_id = %s::uuid AND action.idempotency_key = %s
+            """,
+            (tenant_id, idempotency_key),
+        ).fetchone()
+        if row is None:
+            return None
+        if row["request_hash"] != request_hash:
+            raise ValueError("idempotency key was already used for another action")
+        return {name: row[name] for name in ("id", "state", "modal_call_id")}
+
+    def gateway_vulnerability_import_action(
+        self,
+        tenant_id: str,
+        *,
+        idempotency_key: str,
+        request_hash: str,
+    ) -> dict[str, Any] | None:
+        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+            return self._gateway_vulnerability_import_action(
+                connection,
+                tenant_id,
+                idempotency_key=idempotency_key,
+                request_hash=request_hash,
+            )
+
+    def create_vulnerability_import_job_idempotent(
+        self,
+        tenant_id: str,
+        *,
+        job_id: str,
+        target_asset_id: str,
+        syft_object_key: str,
+        grype_object_key: str,
+        authoritative: bool,
+        actor: str,
+        idempotency_key: str,
+        request_hash: str,
+    ) -> tuple[dict[str, Any], bool]:
+        """Commit the native durable job and gateway audit in one transaction."""
+
+        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+            with connection.transaction():
+                connection.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                    (f"denali-gateway-import:{tenant_id}:{idempotency_key}",),
+                )
+                previous = self._gateway_vulnerability_import_action(
+                    connection,
+                    tenant_id,
+                    idempotency_key=idempotency_key,
+                    request_hash=request_hash,
+                )
+                if previous is not None:
+                    return previous, False
+                job = self._create_vulnerability_import_job(
+                    connection,
+                    tenant_id,
+                    job_id=job_id,
+                    target_asset_id=target_asset_id,
+                    syft_object_key=syft_object_key,
+                    grype_object_key=grype_object_key,
+                    authoritative=authoritative,
+                )
+                if job is None:
+                    raise ValueError(
+                        "target workload is unavailable or already has an active import"
+                    )
+                connection.execute(
+                    """
+                    INSERT INTO gateway_vulnerability_import_action
+                      (tenant_id, idempotency_key, request_hash, actor_user_id, job_id)
+                    VALUES (%s::uuid, %s, %s, %s, %s::uuid)
+                    """,
+                    (tenant_id, idempotency_key, request_hash, actor, job_id),
+                )
+                return dict(job), True
 
     def github_ci_repository_context(
         self,
@@ -3725,6 +4629,120 @@ class PostgresInventoryRepository:
             raise RuntimeError("created connection was not found")
         return created
 
+    def begin_connection_onboarding(
+        self,
+        tenant_id: str,
+        *,
+        request_id: str,
+        return_state_sha256: str,
+        connection_id: str | None = None,
+        provider: str = "github",
+        platform_connection_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Relaunch one tenant-owned receipt; only the latest one-time state works."""
+
+        if provider not in {"github", "azure_repos"}:
+            raise ValueError("unsupported repository onboarding provider")
+
+        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+            row = connection.execute(
+                """
+                INSERT INTO connection_onboarding_workflow
+                  (tenant_id, request_id, connection_id, platform_connection_id,
+                   provider, management_source,
+                   stage, status, return_state_sha256, expires_at)
+                VALUES (%s::uuid, %s::uuid, %s::uuid, %s::uuid, %s, 'platform',
+                        'external_authorization', 'in_progress', %s,
+                        now() + interval '30 minutes')
+                ON CONFLICT (tenant_id, provider, request_id) DO UPDATE
+                SET return_state_sha256 = EXCLUDED.return_state_sha256,
+                    expires_at = EXCLUDED.expires_at, consumed_at = NULL,
+                    stage = 'external_authorization', status = 'in_progress',
+                    error_code = NULL, updated_at = now()
+                WHERE connection_onboarding_workflow.connection_id
+                      IS NOT DISTINCT FROM EXCLUDED.connection_id
+                  AND connection_onboarding_workflow.platform_connection_id
+                      IS NOT DISTINCT FROM EXCLUDED.platform_connection_id
+                RETURNING *
+                """,
+                (
+                    tenant_id,
+                    request_id,
+                    connection_id,
+                    platform_connection_id,
+                    provider,
+                    return_state_sha256,
+                ),
+            ).fetchone()
+        if row is None:
+            raise ValueError("onboarding request belongs to another connection")
+        return dict(row)
+
+    def fail_connection_onboarding(
+        self, tenant_id: str, workflow_id: str, *, return_state_sha256: str
+    ) -> None:
+        with psycopg.connect(self._dsn) as connection:
+            connection.execute(
+                """
+                UPDATE connection_onboarding_workflow
+                SET stage = 'attention_required', status = 'failed',
+                    error_code = 'setup_unavailable', consumed_at = now(), updated_at = now()
+                WHERE tenant_id = %s::uuid AND id = %s::uuid AND consumed_at IS NULL
+                  AND return_state_sha256 = %s
+                """,
+                (tenant_id, workflow_id, return_state_sha256),
+            )
+
+    def consume_connection_onboarding_return(
+        self, return_state_sha256: str, *, succeeded: bool
+    ) -> dict[str, Any] | None:
+        """The verified capability resolves the original tenant, never browser state."""
+
+        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+            row = connection.execute(
+                """
+                UPDATE connection_onboarding_workflow
+                SET consumed_at = now(), updated_at = now(),
+                    stage = CASE WHEN %s THEN 'select_repositories' ELSE 'attention_required' END,
+                    status = CASE WHEN %s THEN 'returned' ELSE 'failed' END,
+                    error_code = CASE WHEN %s THEN NULL ELSE 'authorization_failed' END
+                WHERE return_state_sha256 = %s AND consumed_at IS NULL
+                  AND expires_at > now() AND status = 'in_progress'
+                RETURNING id
+                """,
+                (succeeded, succeeded, succeeded, return_state_sha256),
+            ).fetchone()
+        return None if row is None else dict(row)
+
+    def get_connection_onboarding(self, tenant_id: str, workflow_id: str) -> dict[str, Any] | None:
+        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+            row = connection.execute(
+                """
+                SELECT id, provider, management_source, connection_id,
+                       platform_connection_id, stage, status,
+                       expires_at, created_at, updated_at, error_code
+                FROM connection_onboarding_workflow
+                WHERE tenant_id = %s::uuid AND id = %s::uuid
+                """,
+                (tenant_id, workflow_id),
+            ).fetchone()
+        return None if row is None else dict(row)
+
+    def list_connection_onboarding(self, tenant_id: str) -> list[dict[str, Any]]:
+        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+            rows = connection.execute(
+                """
+                SELECT id, provider, management_source, connection_id,
+                       platform_connection_id, stage, status,
+                       expires_at, created_at, updated_at, error_code
+                FROM connection_onboarding_workflow
+                WHERE tenant_id = %s::uuid AND created_at > now() - interval '7 days'
+                ORDER BY created_at DESC, id LIMIT 20
+                """,
+                (tenant_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def list_connections(self, tenant_id: str) -> list[dict[str, Any]]:
         with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
             rows = connection.execute(
@@ -3757,6 +4775,42 @@ class PostgresInventoryRepository:
                 (tenant_id,),
             ).fetchall()
         return [_connection_response(row) for row in rows]
+
+    def list_connection_summaries(
+        self, tenant_id: str, *, limit: int, offset: int
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Return a bounded, tenant-scoped view with no setup or credential data."""
+
+        if not 1 <= limit <= 100 or not 0 <= offset <= 100000:
+            raise ValueError("invalid connection summary page")
+        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+            rows = connection.execute(
+                """
+                SELECT id, provider, display_name, lifecycle_state, health_state,
+                       declared_scopes, created_at, updated_at, last_validated_at
+                FROM provider_connection
+                WHERE tenant_id = %s::uuid
+                ORDER BY id
+                LIMIT %s OFFSET %s
+                """,
+                (tenant_id, limit + 1, offset),
+            ).fetchall()
+        return [dict(row) for row in rows[:limit]], len(rows) > limit
+
+    def get_connection_summary(self, tenant_id: str, connection_id: str) -> dict[str, Any] | None:
+        """Select only the non-sensitive connection fields exposed to capabilities."""
+
+        with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+            row = connection.execute(
+                """
+                SELECT id, provider, display_name, lifecycle_state, health_state,
+                       declared_scopes, created_at, updated_at, last_validated_at
+                FROM provider_connection
+                WHERE tenant_id = %s::uuid AND id = %s::uuid
+                """,
+                (tenant_id, connection_id),
+            ).fetchone()
+        return None if row is None else dict(row)
 
     def list_healthy_connection_ids(
         self, tenant_id: str, *, provider: str, limit: int = 50
@@ -3859,7 +4913,22 @@ class PostgresInventoryRepository:
                 """,
                 (tenant_id, connection_id),
             ).fetchone()
-        return None if row is None else dict(row)
+        if row is None:
+            return None
+        # The scoped database read is closed before any optional Clerk lookup.
+        # Native identifiers may move to Clerk; lifecycle, scopes and jobs do not.
+        from denali.integrations.native_connection_settings import (
+            resolve_native_connection_settings,
+        )
+
+        return resolve_native_connection_settings(tenant_id, dict(row))
+
+    def _publish_native_identifier_write(self, tenant_id: str, connection_id: str) -> None:
+        from denali.integrations.native_connection_settings_publisher import (
+            publish_after_native_identifier_write,
+        )
+
+        publish_after_native_identifier_write(tenant_id, connection_id, self._dsn)
 
     def record_connection_validation(
         self,
@@ -4033,6 +5102,8 @@ class PostgresInventoryRepository:
                     expected_setup_token_sha256,
                 ),
             ).fetchone()
+        if row is not None:
+            self._publish_native_identifier_write(tenant_id, connection_id)
         return None if row is None else self.get_connection(tenant_id, connection_id)
 
     def record_entra_consent_launch(
@@ -4275,6 +5346,8 @@ class PostgresInventoryRepository:
                     expected_setup_token_sha256,
                 ),
             ).fetchone()
+        if row is not None:
+            self._publish_native_identifier_write(tenant_id, connection_id)
         return None if row is None else self.get_connection(tenant_id, connection_id)
 
     def record_github_install_launch(
@@ -4359,6 +5432,8 @@ class PostgresInventoryRepository:
                     expected_install_state_sha256,
                 ),
             ).fetchone()
+        if row is not None:
+            self._publish_native_identifier_write(tenant_id, connection_id)
         return None if row is None else self.get_connection(tenant_id, connection_id)
 
     def complete_github_connection_setup(
@@ -4412,6 +5487,8 @@ class PostgresInventoryRepository:
                     expected_oauth_state_sha256,
                 ),
             ).fetchone()
+        if row is not None:
+            self._publish_native_identifier_write(tenant_id, connection_id)
         return None if row is None else self.get_connection(tenant_id, connection_id)
 
     def record_azure_repos_oauth_launch(
@@ -4552,20 +5629,51 @@ class PostgresInventoryRepository:
                     connection_id,
                 ),
             ).fetchone()
+        if row is not None:
+            self._publish_native_identifier_write(tenant_id, connection_id)
         return None if row is None else self.get_connection(tenant_id, connection_id)
 
     def disable_connection(self, tenant_id: str, connection_id: str) -> dict[str, Any] | None:
+        """Serialize disable with every durable queue using the connection row lock."""
+
         with psycopg.connect(self._dsn) as connection:
-            row = connection.execute(
-                """
-                UPDATE provider_connection
-                SET lifecycle_state = 'disabled', health_state = 'disabled', updated_at = now()
-                WHERE tenant_id = %s::uuid AND id = %s::uuid
-                RETURNING id
-                """,
-                (tenant_id, connection_id),
-            ).fetchone()
-        return None if row is None else self.get_connection(tenant_id, connection_id)
+            with connection.transaction():
+                target = connection.execute(
+                    """
+                    SELECT id FROM provider_connection
+                    WHERE tenant_id = %s::uuid AND id = %s::uuid FOR UPDATE
+                    """,
+                    (tenant_id, connection_id),
+                ).fetchone()
+                if target is None:
+                    return None
+                # A separate statement after acquiring the lock sees a queue
+                # transaction that committed while disable waited for its lock.
+                busy = connection.execute(
+                    """
+                    SELECT EXISTS (
+                        SELECT 1 FROM connection_validation_job
+                        WHERE tenant_id = %s::uuid AND connection_id = %s::uuid
+                          AND state IN ('queued', 'running')
+                    ) OR EXISTS (
+                        SELECT 1 FROM connection_collection_job
+                        WHERE tenant_id = %s::uuid AND connection_id = %s::uuid
+                          AND state IN ('queued', 'running')
+                    )
+                    """,
+                    (tenant_id, connection_id, tenant_id, connection_id),
+                ).fetchone()
+                if busy is not None and busy[0]:
+                    return None
+                connection.execute(
+                    """
+                    UPDATE provider_connection
+                    SET lifecycle_state = 'disabled', health_state = 'disabled', updated_at = now()
+                    WHERE tenant_id = %s::uuid AND id = %s::uuid
+                    """,
+                    (tenant_id, connection_id),
+                )
+        return self.get_connection(tenant_id, connection_id)
 
     def delete_connection(self, tenant_id: str, connection_id: str) -> str:
         """Delete only disabled configuration; collected evidence remains untouched."""

@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "product": "denali",
+  "change": "no_external_change",
+  "reason": "Prepare an operator-only Modal workspace handoff with exact workspace and database pins, standby/draining execution fences, private read-only preservation snapshots and create-only confidential Secret transfer. Destination activation and production traffic cutover remain blocked. Browser API paths, tenant authorization, provider grants, saved connections, capability contracts and Platform receiver semantics are unchanged.",
+  "capabilities": [],
+  "contract_files": [],
+  "documentation_files": [],
+  "test_files": [],
+  "cli": {
+    "impact": "none",
+    "reason": "Migration tooling is operator-only; public CLI/MCP migration and new client behavior are explicitly deferred. No new scopes or typed commands."
+  },
+  "gateway": {
+    "impact": "none",
+    "reason": "No Platform adapter or external contract change in readiness. Gateway consumer routing is a later separately reviewed handoff."
+  }
+}
