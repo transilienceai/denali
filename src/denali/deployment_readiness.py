@@ -1,7 +1,7 @@
-"""Private operator metadata for a strictly nonoverlapping Modal workspace handoff.
+"""Source-workspace operational preservation snapshots and pure database identity.
 
 This module never invokes providers, expires leases or returns saved settings.
-Snapshots are comparable evidence, not authority to activate a deployment.
+Snapshots preserve legacy operator compatibility and do not authorize mutations.
 """
 
 from __future__ import annotations
@@ -165,64 +165,6 @@ def snapshot(connection: Any, *, database_fingerprint: str) -> dict:
     }
 
 
-
-def table_fingerprints(connection, tables):
-    """Hash canonical rows inside PostgreSQL, returning only counts and SHA256.
-
-    Each row becomes one fixed-width hash. Sorting those hashes and hashing the
-    concatenation preserves duplicates and every stored timestamp without a PK
-    assumption. Raw rows never leave PostgreSQL. Core sha256 requires no extension.
-    """
-    import time
-
-    deadline = time.monotonic() + 18
-    result = {}
-    for table in tables:
-        if time.monotonic() >= deadline:
-            raise ReadinessFailure("full evidence fingerprint exceeded its bounded budget")
-        row = connection.execute(sql.SQL(
-            "SELECT count(*), encode(sha256(COALESCE("
-            "string_agg(row_hash, ''::bytea ORDER BY row_hash), ''::bytea)), 'hex') "
-            "FROM (SELECT sha256(convert_to(to_jsonb(row)::text, 'UTF8')) AS row_hash "
-            "FROM public.{} row) hashed"
-        ).format(sql.Identifier(table))).fetchone()
-        result[table] = {"count": row[0], "rows_sha256": row[1]}
-    if time.monotonic() >= deadline:
-        raise ReadinessFailure("full evidence fingerprint exceeded its bounded budget")
-    return result
-
-
-def handoff_snapshot_from_environment(values=None):
-    """One bounded evidence snapshot; caller separately requires drain.ready for activation."""
-    values = os.environ if values is None else values
-    identity = database_identity_from_environment(values)
-    from denali.deployment_execution import DeploymentExecution
-
-    execution = DeploymentExecution.from_environment(values)
-    execution.verify_database(values, required=True)
-    try:
-        with psycopg.connect(values["DENALI_DSN"], connect_timeout=3) as connection:
-            result = snapshot(connection, database_fingerprint=identity["database_fingerprint"])
-            tables = sorted(set(result["evidence_counts"]) | {
-                "denali_tenant", "schema_migration",
-            })
-            result["evidence_fingerprints"] = table_fingerprints(connection, tables)
-            connection.rollback()
-    except ReadinessFailure:
-        raise
-    except Exception:
-        raise ReadinessFailure("bounded full migration evidence snapshot failed") from None
-    result.update(
-        deployment=execution.public_identity(),
-        clerk_environment=identity["clerk_environment"],
-        clerk_verifier_sha256=_digest({
-            "public_key": values.get("CLERK_JWT_KEY", ""),
-            "issuer": values.get("CLERK_ISSUER", ""),
-        }),
-        provider_identity_sha256=_digest({key: values.get(key, "") for key in IDENTITY_KEYS}),
-    )
-    return result
-
 def database_identity_from_environment(values: Mapping[str, str] | None = None) -> dict[str, str]:
     """Fingerprint configured database identity without connecting or returning a DSN."""
     values = os.environ if values is None else values
@@ -251,12 +193,17 @@ def database_identity_from_environment(values: Mapping[str, str] | None = None) 
 
 def snapshot_from_environment(values: Mapping[str, str] | None = None) -> dict:
     values = os.environ if values is None else values
+    from denali.deployment_execution import DeploymentExecution
+
+    try:
+        execution = DeploymentExecution.from_environment(values)
+    except ValueError:
+        raise ReadinessFailure("operational snapshot workspace is unavailable") from None
     identity = database_identity_from_environment(values)
     database_fingerprint = identity["database_fingerprint"]
-    if values.get("DENALI_DEPLOYMENT_WORKSPACE") == "transilience-dev":
-        expected = values.get("DENALI_DEPLOYMENT_DATABASE_FINGERPRINT", "")
-        if not expected or expected != database_fingerprint:
-            raise ReadinessFailure("migration database differs from the approved source")
+    expected = execution.database_fingerprint
+    if expected and expected != database_fingerprint:
+        raise ReadinessFailure("migration database differs from the approved source")
     try:
         dsn = values["DENALI_DSN"]
         with psycopg.connect(dsn, connect_timeout=8) as connection:
@@ -266,13 +213,7 @@ def snapshot_from_environment(values: Mapping[str, str] | None = None) -> dict:
         raise
     except Exception:
         raise ReadinessFailure("bounded migration database snapshot failed") from None
-    result["deployment"] = {
-        "workspace": values.get("DENALI_DEPLOYMENT_WORKSPACE", "transilience"),
-        "environment": values.get("DENALI_DEPLOYMENT_ENVIRONMENT", ""),
-        "app": values.get("DENALI_DEPLOYMENT_APP", ""),
-        "execution_mode": values.get("DENALI_DEPLOYMENT_EXECUTION_MODE", "active"),
-        "revision": values.get("DENALI_DEPLOYMENT_REVISION", ""),
-    }
+    result["deployment"] = execution.public_identity()
     result["clerk_environment"] = identity["clerk_environment"]
     result["clerk_verifier_sha256"] = _digest({
         "public_key": values.get("CLERK_JWT_KEY", ""),

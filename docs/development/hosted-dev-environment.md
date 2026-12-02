@@ -4,9 +4,14 @@ This is the operator and coding-agent runbook for Denali's shared hosted develop
 Use it for Vercel previews, the stable development domain, authentication failures, Modal
 development deployment, and Neon development data. It does not authorize a production change.
 
-For preparing the Modal workspace move while preserving this isolated identity
-and database, use the [workspace migration runbook](modal-workspace-migration.md).
-Readiness staging does not change the live origin in the table below.
+The proposed workspace move was cancelled. Denali stays in `transilience`.
+The source development App is currently standby. The main cleanup PR does not
+push `dev` or start development work. After production acceptance, use a separate
+reviewed main-to-dev promotion to install the same source-only release guards
+while keeping standby. The protected `DENALI_DEVELOPMENT_EXECUTION_MODE`
+selector remains standby and defaults to standby when missing. Resuming active
+development requires a separately approved configuration/release operation.
+See the [cancellation record](modal-workspace-migration.md).
 
 ## Live environment contract
 

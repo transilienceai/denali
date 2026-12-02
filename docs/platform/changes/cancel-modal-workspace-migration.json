@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "product": "denali",
+  "change": "no_external_change",
+  "reason": "Retire the cancelled Modal workspace migration. Normal protected releases and Vercel routing now pin the existing transilience workspace and need only source deployment/ingress credentials. Exact source workspace, unique App, reviewed revision/history and protected database pins remain enforced; development remains standby. Migration workflows, destination dispatch inputs and write-capable migration operator functions/entrypoints are retired. No customer data, connection, provider grant, job, browser route, public capability, login scope, CLI/MCP or Platform adapter contract changes.",
+  "capabilities": [],
+  "contract_files": [],
+  "documentation_files": [],
+  "test_files": [],
+  "cli": {
+    "impact": "none",
+    "reason": "Private migration operators are retired; the proposed CLI/MCP workspace move is cancelled. Existing product tools and login scopes remain unchanged."
+  },
+  "gateway": {
+    "impact": "none",
+    "reason": "Existing Platform receiver locations, application authorization and capability adapters remain unchanged."
+  }
+}
