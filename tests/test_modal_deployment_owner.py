@@ -43,7 +43,7 @@ class FakeRunner:
         self.graphs = {workspace: [] for workspace in owner.WORKSPACES}
         self.containers = []
         self.safety = {}
-        self.history = [{"version": "v1", "tag": "denali-standby-" + SHA}]
+        self.history = [{"version": "v1", "tag": "dn-s-" + SHA}]
         self.stats = [{"id": "fu-synthetic", "schedule": None, "running": 0, "backlog": 0}]
         self.reviewed = True
         self.wrong_identity = False
@@ -207,10 +207,10 @@ def test_local_named_profiles_ignore_ambient_credentials_for_both_owners():
 
 @pytest.mark.parametrize("history", [
     [{"version": "v1", "tag": ""}],
-    [{"version": "v1", "tag": "denali-active-" + SHA}],
-    [{"version": "v1", "tag": "denali-canary-" + SHA}],
-    [{"version": "v2", "tag": "denali-standby-" + SHA}],
-    [{"version": "v1", "tag": "denali-standby-" + "c" * 40}],
+    [{"version": "v1", "tag": "dn-a-" + SHA}],
+    [{"version": "v1", "tag": "dn-c-" + SHA}],
+    [{"version": "v2", "tag": "dn-s-" + SHA}],
+    [{"version": "v1", "tag": "dn-s-" + "c" * 40}],
 ])
 def test_standby_history_cannot_hide_unknown_prior_active_or_incomplete_versions(history):
     runner = FakeRunner()

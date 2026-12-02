@@ -7,6 +7,7 @@
     "contracts/**",
     "docs/development/capability-surface.json",
     "scripts/check_platform_delivery.py",
+    "scripts/modal_deployment_tags.py",
     "scripts/prove_modal_deployment_owner.py",
     "scripts/select_platform_delivery_base.py",
     "scripts/test_platform_delivery_policy.py",

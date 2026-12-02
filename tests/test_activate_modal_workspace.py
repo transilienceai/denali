@@ -936,3 +936,27 @@ def test_unresolved_deployment_retains_narrow_fence_until_operator_proves_owner(
     assert o.vercel.freeze_attempted
     assert "restore-original-policy" not in o.calls
     assert ("checkpoint", "source_policy_retained_for_operator") in o.calls
+
+
+@pytest.mark.parametrize("mode,code", [("active", "a"), ("standby", "s"),
+                                      ("draining", "d"), ("canary", "c")])
+def test_real_handoff_dispatch_uses_compact_complete_sha_tag(monkeypatch, mode, code):
+    operation = object.__new__(module.Operations)
+    operation.settings = settings()
+    operation.values = {}
+    operation.pending_deployment = None
+    operation.submitted_active_workspace = None
+    operation.clock = lambda: 0
+    operation.runtime_values = lambda *args: {}
+    operation.app = lambda *args: {}
+    operation.snapshot = lambda *args, **kwargs: {}
+    commands = []
+    def command(arguments, **kwargs):
+        kwargs["on_submit"]()
+        commands.append(arguments)
+    operation.command = command
+    monkeypatch.setattr(module, "prove_opposite_retired", lambda *args, **kwargs: {})
+    operation.deploy("transilience-dev", mode, FP, deadline=100)
+    assert commands[0][-2:] == ["--tag", f"dn-{code}-{SHA}"]
+    names = pytest.importorskip("modal._utils.name_utils")
+    assert names.is_valid_tag(commands[0][-1], max_length=50)

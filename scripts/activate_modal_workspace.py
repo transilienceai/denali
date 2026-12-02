@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
 
+from modal_deployment_tags import deployment_tag
 from modal_deployment_targets import deployment_target
 from prove_modal_deployment_owner import Access, prove_opposite_retired
 
@@ -1294,7 +1295,7 @@ except Exception:
                 target["modal_environment"],
                 "modal_app.py",
                 "--tag",
-                f"denali-{mode}-{self.settings.expected_sha}",
+                deployment_tag(mode, self.settings.expected_sha),
             ],
             values=values,
             timeout=min(120, int(deadline - self.clock())),
@@ -1322,7 +1323,7 @@ except Exception:
                 "--json",
             ],
         )
-        expected = f"denali-{mode}-{self.settings.expected_sha}"
+        expected = deployment_tag(mode, self.settings.expected_sha)
         if not isinstance(history, list) or not history or history[0].get("tag") != expected:
             return False
         self.snapshot(workspace, {mode})
