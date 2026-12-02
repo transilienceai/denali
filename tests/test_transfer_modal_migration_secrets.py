@@ -138,6 +138,7 @@ def test_real_helper_crypto_copies_exact_stored_keys_and_default_collisions(
     assert set(envelope) == {"wrapped", "nonce", "cipher"}
     assert relay.options["secrets"] == [secret]
     assert relay.options["serialized"] is True and relay.options["retries"] == 0
+    assert relay.options["name"] == "relay"
     assert relay.options["max_containers"] == 1
     assert relay.options["image"].packages == ("cryptography==50.0.1",)
     assert capsys.readouterr() == ("", "")
@@ -145,8 +146,48 @@ def test_real_helper_crypto_copies_exact_stored_keys_and_default_collisions(
     # controller credentials, source values, or the full source environment.
     closure = dict(zip(relay.__code__.co_freevars,
                        (cell.cell_contents for cell in relay.__closure__), strict=True))
-    assert set(closure) == {"app_name", "pinned_context", "pinned_keys", "recipient"}
+    assert set(closure) == {
+        "app_name", "function_name", "pinned_context", "pinned_keys", "recipient",
+    }
     assert PRIVATE_VALUE not in repr(closure)
+
+
+def test_pinned_sdk_registers_exact_oidc_name_without_remote_operations(monkeypatch):
+    import warnings
+    from importlib.metadata import version
+
+    modal = pytest.importorskip("modal")
+    if version("modal") != transfer.SDK_VERSION:
+        pytest.skip("local metadata compatibility check requires the pinned operator SDK")
+
+    def no_remote(*_args, **_kwargs):
+        pytest.fail("offline helper registration must not run or authenticate")
+
+    monkeypatch.setattr(modal.App, "run", no_remote)
+    monkeypatch.setattr(modal.Client, "from_env", no_remote)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        app, function = transfer.make_helper(
+            None,
+            {"purpose": "workspace-proof", "owner": "ac-synthetic",
+             "environment": ENVIRONMENT, "run": "synthetic"},
+            [], b"",
+        )
+        # SDK 1.6.1 has no Function.name/tag or FunctionInfo.tag. This public
+        # build-time layout is deprecated in 1.7, outside the operator pin.
+        assert app.registered_functions == {"relay": function}
+    info = function.info()
+    assert info.secrets == [] and info.schedule is None and info.web_info is None
+
+
+def test_workspace_proof_is_exact_and_mounts_no_secret(monkeypatch, fake_modal):
+    pinned = {"purpose": "workspace-proof", "owner": transfer.WORKSPACE_IDS[SOURCE],
+              "environment": ENVIRONMENT, "run": "synthetic"}
+    app, relay = transfer.make_helper(None, pinned, [], b"")
+    monkeypatch.setenv("MODAL_IDENTITY_TOKEN", runtime_token(app.name, pinned))
+    assert relay() == {"verified": True, "workspace_id": pinned["owner"],
+                       "environment": ENVIRONMENT}
+    assert relay.options["name"] == "relay" and relay.options["secrets"] == []
 
 
 @pytest.mark.parametrize("field", ["wrapped", "nonce", "cipher"])
@@ -177,7 +218,8 @@ def test_envelope_is_bound_to_context_and_recipient(monkeypatch, fake_modal, rec
 
 @pytest.mark.parametrize("override", [
     {"workspace_id": "ac-wrong"}, {"environment_name": "denali-prod"},
-    {"function_name": "api"}, {"app_name": "denali-production"},
+    {"function_name": "api"}, {"function_name": "make_helper.<locals>.relay"},
+    {"app_name": "denali-production"},
     {"iss": "https://untrusted.invalid"}, {"aud": "other-service"}, {"exp": 1},
 ])
 def test_relay_rejects_wrong_runtime_identity_with_fixed_error(
@@ -187,7 +229,10 @@ def test_relay_rejects_wrong_runtime_identity_with_fixed_error(
         monkeypatch, fake_modal, recipient,
     )
     monkeypatch.setenv("MODAL_IDENTITY_TOKEN", runtime_token(app.name, pinned, **override))
-    with pytest.raises(RuntimeError, match="^migration-relay-refused$"):
+    expected = "relay-identity-token-expired" if "exp" in override else (
+        "relay-runtime-identity-mismatch"
+    )
+    with pytest.raises(RuntimeError, match="^migration-relay-refused:" + expected + "$"):
         relay()
     assert capsys.readouterr() == ("", "")
 
@@ -202,7 +247,9 @@ def test_relay_checks_public_recipient_and_exact_manifest_pin(
     *_prefix, relay, _secret = relay_fixture(
         monkeypatch, fake_modal, recipient, bundle=bundle, pinned=pinned,
     )
-    with pytest.raises(RuntimeError, match="^migration-relay-refused$"):
+    with pytest.raises(
+        RuntimeError, match="^migration-relay-refused:relay-transfer-context-invalid$"
+    ):
         relay()
 
 
@@ -555,6 +602,55 @@ def test_helper_context_cleanup_covers_enter_and_execution_failures(stage):
         assert "remote" not in calls
     assert bool(pending) == (stage in {"enter", "exit"})
     assert PRIVATE_VALUE not in json.dumps(pending)
+
+
+@pytest.mark.parametrize("failure", sorted(transfer.RELAY_FAILURES))
+def test_fixed_remote_diagnostics_are_classified_after_clean_helper_exit(failure):
+    calls, pending = [], []
+
+    class Context:
+        async def __aenter__(self):
+            calls.append("enter")
+
+        async def __aexit__(self, *_args):
+            calls.append("exit")
+
+    async def remote():
+        raise RuntimeError("migration-relay-refused:" + failure)
+
+    app = SimpleNamespace(name="denali-secret-relay-synthetic", run=SimpleNamespace(
+        aio=lambda **_kwargs: Context(),
+    ))
+    function = SimpleNamespace(remote=aio(remote))
+    with pytest.raises(transfer.TransferRefused, match="^" + failure + "$"):
+        run(transfer.call_helper(app, function, object(), ENVIRONMENT, pending))
+    assert calls == ["enter", "exit"] and pending == []
+
+
+@pytest.mark.parametrize("error", [
+    RuntimeError("migration-relay-refused:" + PRIVATE_VALUE),
+    RuntimeError("migration-relay-refused:relay-runtime-identity-mismatch", PRIVATE_VALUE),
+    TypeError("migration-relay-refused:relay-runtime-identity-mismatch"),
+])
+def test_unrecognized_remote_errors_never_become_receipt_labels(error, capfd):
+    class Context:
+        async def __aenter__(self):
+            pass
+
+        async def __aexit__(self, *_args):
+            pass
+
+    async def remote():
+        raise error
+
+    app = SimpleNamespace(name="denali-secret-relay-synthetic", run=SimpleNamespace(
+        aio=lambda **_kwargs: Context(),
+    ))
+    function = SimpleNamespace(remote=aio(remote))
+    with pytest.raises(type(error)) as raised:
+        run(transfer.call_helper(app, function, object(), ENVIRONMENT, []))
+    assert raised.value is error
+    assert capfd.readouterr() == ("", "")
 
 
 def test_execute_closes_partial_client_preparation_failure():

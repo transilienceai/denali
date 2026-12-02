@@ -48,6 +48,11 @@ Changing a local active Modal profile cannot change this contract.
    staging the authenticated destination profile's API pair under the new
    protected deployment names, entirely in memory. Neither opt-in changes the
    source production pair or active traffic selectors.
+   Vercel writes use the documented single-variable JSON object form, one
+   create-only request per name. Vercel CLI 68 parses bulk input arrays but its
+   HTTP transport encodes only plain objects; a generated cURL preview does not
+   exercise that transport. A successful first field followed by an uncertain
+   second field is a partial stage and must be reconciled before retrying.
 3. Transfer each of the four reviewed named Secret bundles independently:
    the environment's core Secret, `denali-github-provider`,
    `denali-platform-modal-proxy`, and `shasta-denali-bridge`. Use the explicit
@@ -58,6 +63,14 @@ Changing a local active Modal profile cannot change this contract.
 4. Reconcile reviewed development code through the normal branch/PR process.
    `dev` must contain the migration release before a protected development run.
    Do not overwrite diverged development history or deploy feature code.
+   Before promoting a stopped development source, set the protected `denali-dev`
+   GitHub environment variable `DENALI_DEVELOPMENT_EXECUTION_MODE=standby`.
+   The automatic push deployment then stages without migrations, schedulers or
+   provider jobs. Explicit workflow dispatch inputs take precedence; use the
+   pinned source-only schema-preparation dispatch after staging. Restore the
+   variable to `active` only after the approved ownership/acceptance handoff.
+   An absent variable preserves ordinary active development releases. Production
+   never reads this development-only selector.
 5. From a clean checkout of the exact reviewed ref, run `stage --apply` below.
    This uses only correlated protected workflow dispatches. A stopped development
    source bootstraps in standby; a running source stays active. Production
@@ -114,6 +127,11 @@ information omits the stored key manifest. It refuses other SDK versions or an
 unrecognized metadata shape. It does not infer membership by subtracting image
 environment defaults, export runtime identity tokens, or use raw private RPCs.
 An unsupported SDK is a stopped transfer, not permission to skip verification.
+The serialized helper is explicitly registered as `relay`, matching its exact
+OIDC function-name pin; an unnamed nested function has a qualified name in
+SDK 1.6.1. Identity checks remain exact. Refusals retain only fixed failure
+categories for token parsing, identity, expiry, transfer context, confidential
+read or encryption; no claim values or raw remote exceptions enter receipts.
 
 ## Credential and provider identity separation
 

@@ -131,8 +131,10 @@ class FakeRunner:
                 return {"name": "denali", "link": {"repo": "denali", "org": "transilienceai"}}
             if arguments[arguments.index("--method") + 1] == "POST":
                 assert "upsert=false" in arguments[1]
-                self.vercel.extend(json.loads(data))
-                return {"created": [{"key": item["key"]} for item in json.loads(data)]}
+                body = json.loads(data)
+                assert isinstance(body, dict), "CLI 68 supports JSON object bodies only"
+                self.vercel.append(body)
+                return {"created": {"key": body["key"]}, "failed": []}
             return {
                 "envs": [
                     *self.vercel,
@@ -207,6 +209,98 @@ def test_missing_destination_environment_is_created_restricted_without_editing_e
         ["environment", "create", "denali-dev", "--restricted", "--profile", "transilience-dev"]
     ]
     assert not any(set(args) & {"roles", "settings", "update"} for _, args, _ in runner.calls)
+
+
+def test_vercel_staging_sends_create_only_json_objects_with_exact_acknowledgements():
+    runner = FakeRunner()
+    report = preflight.inventory(runner, SETTINGS)
+    runner.calls.clear()
+    values = dict(zip(preflight.STAGED_PROXY_NAMES, (KEY, SECRET), strict=True))
+    provision.stage_vercel(runner, SETTINGS, "denali-dev", values, report)
+    writes = [
+        (args, json.loads(data))
+        for tool, args, data in runner.calls
+        if tool == "vercel" and "POST" in args
+    ]
+    assert len(writes) == len(values)
+    assert [body["key"] for _, body in writes] == list(values)
+    assert all(isinstance(body, dict) for _, body in writes)
+    assert all("upsert=false" in args[1] and args[-2:] == ["--input", "-"] for args, _ in writes)
+    assert all(body["target"] == ["preview"] for _, body in writes)
+    assert all(body["customEnvironmentIds"] == ["env_synthetic"] for _, body in writes)
+    assert all(body["type"] == "sensitive" for _, body in writes)
+
+
+@pytest.mark.parametrize(
+    "acknowledgement",
+    [
+        {},
+        {"error": {"message": SECRET}},
+        {"failed": [{"error": {"value": SECRET}}]},
+        {"created": {"key": "WRONG_NAME"}},
+        {"created": [{"key": preflight.STAGED_PROXY_NAMES[0]}]},
+    ],
+)
+def test_vercel_uncertain_first_acknowledgement_stops_without_second_write_or_secret_leak(
+    acknowledgement,
+):
+    runner = FakeRunner()
+    report = preflight.inventory(runner, SETTINGS)
+    original = runner.run
+
+    def run(tool, arguments, **kwargs):
+        result = original(tool, arguments, **kwargs)
+        if tool == "vercel" and "POST" in arguments:
+            return acknowledgement
+        return result
+
+    runner.run = run
+    runner.calls.clear()
+    with pytest.raises(preflight.MigrationFailure, match="reconcile before retry") as error:
+        provision.stage_vercel(
+            runner,
+            SETTINGS,
+            "denali-dev",
+            dict(zip(preflight.STAGED_PROXY_NAMES, (KEY, SECRET), strict=True)),
+            report,
+        )
+    assert len([1 for tool, args, _ in runner.calls if tool == "vercel" and "POST" in args]) == 1
+    assert SECRET not in str(error.value)
+    assert KEY not in str(error.value)
+
+
+def test_vercel_second_write_failure_retains_first_metadata_and_never_retries():
+    runner = FakeRunner()
+    report = preflight.inventory(runner, SETTINGS)
+    original = runner.run
+    writes = 0
+
+    def run(tool, arguments, **kwargs):
+        nonlocal writes
+        if tool == "vercel" and "POST" in arguments:
+            writes += 1
+            if writes == 2:
+                raise preflight.MigrationFailure(
+                    "vercel command unconfirmed; inspect metadata before retry"
+                )
+        return original(tool, arguments, **kwargs)
+
+    runner.run = run
+    with pytest.raises(preflight.MigrationFailure, match="inspect metadata before retry"):
+        provision.stage_vercel(
+            runner,
+            SETTINGS,
+            "denali-dev",
+            dict(zip(preflight.STAGED_PROXY_NAMES, (KEY, SECRET), strict=True)),
+            report,
+        )
+    assert writes == 2
+    assert [row["key"] for row in runner.vercel] == [preflight.STAGED_PROXY_NAMES[0]]
+    partial = preflight.inventory(runner, SETTINGS)
+    runner.calls.clear()
+    with pytest.raises(preflight.MigrationFailure, match="never overwrite"):
+        provision.apply(runner, SETTINGS, partial, ["denali-dev"], {})
+    assert runner.calls == []
 
 
 @pytest.mark.parametrize("place", ["github", "vercel"])

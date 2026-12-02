@@ -332,27 +332,35 @@ def stage_vercel(runner, settings, environment, values, report):
     custom = [
         report["vercel"]["custom_ids"][target] for target in selected if target == "denali-dev"
     ]
-    body = [
-        {
+    for key, value in values.items():
+        # CLI 68 parses --input JSON arrays, but its HTTP client encodes only
+        # plain objects. Use the API's documented single-variable form so the
+        # body reaches Vercel as JSON instead of an unsupported BodyInit array.
+        # A partial or uncertain acknowledgement still stops without retry.
+        body = {
             "key": key,
             "value": value,
             "type": "sensitive",
             "target": standard,
             **({"customEnvironmentIds": custom} if custom else {}),
         }
-        for key, value in values.items()
-    ]
-    # upsert=false is essential: the API refuses duplicate target/name pairs.
-    result = vercel(
-        runner,
-        settings,
-        f"/v10/projects/{settings.vercel_project}/env?upsert=false",
-        data=json.dumps(body),
-    )
-    if not isinstance(result, dict) or result.get("failed") or result.get("error"):
-        raise MigrationFailure(
-            "Vercel staging acknowledgement is incomplete; reconcile before retry"
+        # upsert=false is essential: the API refuses duplicate target/name pairs.
+        result = vercel(
+            runner,
+            settings,
+            f"/v10/projects/{settings.vercel_project}/env?upsert=false",
+            data=json.dumps(body),
         )
+        if (
+            not isinstance(result, dict)
+            or result.get("failed")
+            or result.get("error")
+            or not isinstance(result.get("created"), dict)
+            or result["created"].get("key") != key
+        ):
+            raise MigrationFailure(
+                "Vercel staging acknowledgement is incomplete; reconcile before retry"
+            )
     current = vercel_metadata(runner, settings)
     if any(not set(values) <= set(current["names"][target]) for target in selected):
         raise MigrationFailure("Vercel staging metadata is incomplete; reconcile before retry")
