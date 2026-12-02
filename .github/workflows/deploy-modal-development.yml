@@ -1,5 +1,5 @@
 name: Deploy Modal development
-run-name: Deploy Denali development ${{ inputs.workspace || 'current' }} ${{ inputs.execution_mode || 'active' }} ${{ inputs.migration_run_id || github.sha }}
+run-name: Deploy Denali development ${{ inputs.workspace || 'current' }} ${{ inputs.execution_mode || 'configured' }} ${{ inputs.migration_run_id || github.sha }}
 
 on:
   push:
@@ -103,7 +103,9 @@ jobs:
     env:
       DENALI_ACTIVE_MODAL_WORKSPACE: ${{ vars.DENALI_ACTIVE_MODAL_WORKSPACE || 'transilience' }}
       DENALI_DEPLOYMENT_WORKSPACE: ${{ github.event_name == 'workflow_dispatch' && inputs.workspace != 'current' && inputs.workspace || vars.DENALI_ACTIVE_MODAL_WORKSPACE || 'transilience' }}
-      DENALI_DEPLOYMENT_EXECUTION_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.execution_mode || 'active' }}
+      # A reviewed cold-source promotion can stage without starting development
+      # schedulers. Resolve this variable inside the protected environment.
+      DENALI_DEPLOYMENT_EXECUTION_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.execution_mode || vars.DENALI_DEVELOPMENT_EXECUTION_MODE || 'active' }}
       DENALI_DEPLOYMENT_DATABASE_FINGERPRINT: ${{ inputs.database_fingerprint || vars.DENALI_ACTIVE_DATABASE_FINGERPRINT || '' }}
       DENALI_DEPLOYMENT_PREPARE_SOURCE_SCHEMA: ${{ inputs.prepare_source_schema && 'true' || 'false' }}
       MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}

@@ -62,6 +62,11 @@ operator work.
    Never overwrite divergent history or deploy feature code into the shared
    environment. The protected development workflow retains its configured
    standby/active mode; a cold source stays standby until the guarded handoff.
+   Set `DENALI_DEVELOPMENT_EXECUTION_MODE=standby` in the protected `denali-dev`
+   GitHub environment before its first promotion. Push deployments read that
+   variable; explicit workflow-dispatch mode takes precedence. An absent variable
+   preserves ordinary active development releases. Production never reads it.
+   Only accepted activation changes it to `active`.
 5. Run the readiness operator's `stage --apply` from the exact reviewed ref. A
    stopped development source bootstraps in standby; a running source stays
    active. Production staging requires an active source. The narrowly scoped
@@ -268,10 +273,10 @@ require manual recovery rather than a false promise of restoration by a timer.
    direct and same-origin active health/auth boundaries and restore the source
    publication policy when ownership/publication are confirmed.
 
-The status context is printed by the protected run:
+The status context is printed by the protected run; `ENVIRONMENT` is `dev` or `prod`:
 
 ```text
-denali-migration/ENVIRONMENT/RUN_UUID/FULL_REVIEWED_SHA
+denali-handoff/ENVIRONMENT/RUN_UUID/FULL_REVIEWED_SHA
 ```
 
 After inspecting the actual canary UI, using the same GitHub identity that
@@ -281,7 +286,7 @@ initiated the workflow:
 gh api --method POST --silent \
   repos/transilienceai/denali/statuses/FULL_REVIEWED_SHA \
   --raw-field state=success \
-  --raw-field context=denali-migration/ENVIRONMENT/RUN_UUID/FULL_REVIEWED_SHA \
+  --raw-field context=denali-handoff/ENVIRONMENT/RUN_UUID/FULL_REVIEWED_SHA \
   --raw-field description='Read-only Denali UI acceptance completed'
 ```
 
