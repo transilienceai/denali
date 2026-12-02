@@ -48,6 +48,11 @@ Changing a local active Modal profile cannot change this contract.
    staging the authenticated destination profile's API pair under the new
    protected deployment names, entirely in memory. Neither opt-in changes the
    source production pair or active traffic selectors.
+   Vercel writes use the documented single-variable JSON object form, one
+   create-only request per name. Vercel CLI 68 parses bulk input arrays but its
+   HTTP transport encodes only plain objects; a generated cURL preview does not
+   exercise that transport. A successful first field followed by an uncertain
+   second field is a partial stage and must be reconciled before retrying.
 3. Transfer each of the four reviewed named Secret bundles independently:
    the environment's core Secret, `denali-github-provider`,
    `denali-platform-modal-proxy`, and `shasta-denali-bridge`. Use the explicit
