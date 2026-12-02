@@ -104,6 +104,12 @@ def test_equal_tree_without_current_reviewed_main_ancestry_is_rejected(history):
         baseline.select_baseline(history["legacy"], "dev", orphan)
 
 
+def test_main_only_head_without_preserved_development_history_is_rejected(history):
+    git("checkout", "--detach", history["main"])
+    with pytest.raises(ValueError, match="preserve its existing branch history"):
+        baseline.select_baseline(history["legacy"], "dev", history["main"])
+
+
 @pytest.mark.parametrize("branch", ["main", "dev", "feature"])
 def test_mature_policy_base_remains_authoritative_despite_new_proposed_tree(history, branch):
     save("proposed.txt", "ordinary proposed source\n")

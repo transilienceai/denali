@@ -48,6 +48,8 @@ def select_baseline(base: str, branch: str, reviewed_main: str) -> dict[str, str
         raise ValueError("reviewed main does not contain the complete delivery policy")
     if git("merge-base", "--is-ancestor", reviewed_main, "HEAD").returncode:
         raise ValueError("development adoption must preserve reviewed main ancestry")
+    if git("merge-base", "--is-ancestor", base, "HEAD").returncode:
+        raise ValueError("development adoption must preserve its existing branch history")
     head_tree, main_tree = git("rev-parse", "HEAD^{tree}"), git(
         "rev-parse", reviewed_main + "^{tree}",
     )
