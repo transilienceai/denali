@@ -19,9 +19,29 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: "3.12"
+      - name: Select the immutable reviewed delivery baseline
+        id: baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLATFORM_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PLATFORM_BASE_BRANCH: ${{ github.event.pull_request.base.ref }}
+        run: |
+          if git cat-file -e "$PLATFORM_BASE_SHA:scripts/check_platform_delivery.py" \
+            && git cat-file -e "$PLATFORM_BASE_SHA:docs/platform/delivery-policy.json"; then
+            echo "baseline_sha=$PLATFORM_BASE_SHA" >> "$GITHUB_OUTPUT"
+            echo "mode=pull_request_base" >> "$GITHUB_OUTPUT"
+            echo "Delivery baseline: actual PR base $PLATFORM_BASE_SHA"
+          else
+            reviewed_main="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq '.object.sha')"
+            git show "$reviewed_main:scripts/select_platform_delivery_base.py" \
+              > "$RUNNER_TEMP/select-platform-delivery-base.py"
+            python "$RUNNER_TEMP/select-platform-delivery-base.py" \
+              --base "$PLATFORM_BASE_SHA" --base-branch "$PLATFORM_BASE_BRANCH" \
+              --reviewed-main "$reviewed_main" --github-output "$GITHUB_OUTPUT"
+          fi
       - name: Apply the reviewed base checker before proposed gate changes
         env:
-          PLATFORM_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PLATFORM_BASE_SHA: ${{ steps.baseline.outputs.baseline_sha }}
         run: |
           git show "$PLATFORM_BASE_SHA:scripts/check_platform_delivery.py" > "$RUNNER_TEMP/platform-delivery-base.py"
           python "$RUNNER_TEMP/platform-delivery-base.py" --self-test
@@ -30,5 +50,5 @@ jobs:
         run: python scripts/check_platform_delivery.py --self-test
       - name: Require an explicit integration decision for changed features
         env:
-          PLATFORM_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PLATFORM_BASE_SHA: ${{ steps.baseline.outputs.baseline_sha }}
         run: python scripts/check_platform_delivery.py --base "$PLATFORM_BASE_SHA"
