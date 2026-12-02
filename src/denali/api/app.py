@@ -132,6 +132,7 @@ from denali.connectors.entra_connection import EntraConnectionCollector
 from denali.connectors.gcp_deployments import GcpConnectionDeploymentCollector
 from denali.connectors.github_repository import GitHubRepositoryCollector
 from denali.connectors.google_workspace import GoogleWorkspaceConnectionCollector
+from denali.deployment_execution import DeploymentExecution
 from denali.domain import ActivityBatch, FindingBatch, InventoryBatch
 from denali.domain.inventory import ASSET_CATEGORY_KINDS, InventoryCategory
 from denali.integrations import shared_jira
@@ -1299,6 +1300,12 @@ def create_app(
     configured_auth_mode = auth_mode or os.environ.get("DENALI_AUTH_MODE", "local")
     if configured_auth_mode not in {"local", "clerk"}:
         raise ValueError("DENALI_AUTH_MODE must be 'local' or 'clerk'")
+    configured_execution = (
+        DeploymentExecution.from_environment(os.environ)
+        if configured_auth_mode == "clerk" else DeploymentExecution()
+    )
+    if configured_auth_mode == "clerk":
+        configured_execution.verify_database(os.environ)
     configured_authenticator = authenticator or (
         ClerkAuthenticator.from_environment() if configured_auth_mode == "clerk" else None
     )
@@ -1593,6 +1600,38 @@ def create_app(
     @app.middleware("http")
     async def authenticate_request_context(request: Request, call_next: Callable[..., Any]):
         original_path = request.scope["path"]
+        if configured_auth_mode == "clerk" and not configured_execution.is_active:
+            safe_metadata = request.method in {"GET", "HEAD"} and original_path in {
+                "/healthz", "/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json",
+            }
+            if safe_metadata:
+                return await call_next(request)
+            # Keep Clerk's unauthenticated boundary without resolving a tenant.
+            # Callbacks/CI and internal protocols must stop before consuming
+            # one-time state, reading a body or entering their own handlers.
+            if not original_path.startswith("/internal/") and not _is_public_request(request):
+                verifier = request.app.state.authenticator
+                if verifier is None:
+                    return JSONResponse(
+                        status_code=503, content={"detail": "authentication unavailable"},
+                        headers={"Cache-Control": "no-store"},
+                    )
+                try:
+                    await run_in_threadpool(verifier.authenticate, request)
+                except AuthenticationError as error:
+                    return JSONResponse(
+                        status_code=401, content={"detail": str(error)},
+                        headers={"WWW-Authenticate": "Bearer", "Cache-Control": "no-store"},
+                    )
+                except AuthorizationError as error:
+                    return JSONResponse(
+                        status_code=403, content={"detail": str(error)},
+                        headers={"Cache-Control": "no-store"},
+                    )
+            return JSONResponse(
+                status_code=503, content={"detail": "deployment is not accepting application work"},
+                headers={"Cache-Control": "no-store", "Retry-After": "30"},
+            )
         legacy_read = request.method == "GET" and original_path in {
             "/internal/v1/results/summary",
             "/internal/v1/results/findings",
@@ -2335,9 +2374,12 @@ def create_app(
         return RedirectResponse(os.environ.get("DENALI_WEB_URL", "http://127.0.0.1:3080"))
 
     @app.get("/healthz")
-    def health(request: Request) -> dict[str, str]:
+    def health(request: Request) -> dict[str, Any]:
         state = "ready" if request.app.state.repository is not None else "storage_unconfigured"
-        return {"status": state, "version": app.version}
+        result: dict[str, Any] = {"status": state, "version": app.version}
+        if configured_auth_mode == "clerk":
+            result["deployment"] = configured_execution.public_identity()
+        return result
 
     @app.get("/v1/context")
     def request_context(request: Request) -> dict[str, Any]:

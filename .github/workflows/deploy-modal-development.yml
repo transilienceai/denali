@@ -1,4 +1,5 @@
 name: Deploy Modal development
+run-name: Deploy Denali development ${{ inputs.workspace || 'current' }} ${{ inputs.execution_mode || 'active' }} ${{ inputs.migration_run_id || github.sha }}
 
 on:
   push:
@@ -9,6 +10,31 @@ on:
         description: Full commit SHA currently at the tip of dev
         required: true
         type: string
+      workspace:
+        description: Reviewed Modal workspace, or the approved current workspace
+        required: true
+        type: choice
+        default: current
+        options: [current, transilience, transilience-dev]
+      execution_mode:
+        description: Active owner, drained source, or read-only standby destination
+        required: true
+        type: choice
+        default: active
+        options: [active, draining, standby]
+      migration_run_id:
+        description: Optional correlation ID for the guarded migration coordinator
+        required: false
+        type: string
+      database_fingerprint:
+        description: Required destination pin from the source readiness snapshot
+        required: false
+        type: string
+      prepare_source_schema:
+        description: Explicitly prepare the old development database while its source is standby
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -75,11 +101,19 @@ jobs:
       name: denali-dev
       url: https://denali-dev.transilience.cloud
     env:
+      DENALI_DEPLOYMENT_WORKSPACE: ${{ github.event_name == 'workflow_dispatch' && inputs.workspace != 'current' && inputs.workspace || vars.DENALI_ACTIVE_MODAL_WORKSPACE || 'transilience' }}
+      DENALI_DEPLOYMENT_EXECUTION_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.execution_mode || 'active' }}
+      DENALI_DEPLOYMENT_DATABASE_FINGERPRINT: ${{ inputs.database_fingerprint || '' }}
+      DENALI_DEPLOYMENT_PREPARE_SOURCE_SCHEMA: ${{ inputs.prepare_source_schema && 'true' || 'false' }}
       MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
       MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+      DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_ID: ${{ secrets.DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_ID }}
+      DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_SECRET: ${{ secrets.DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_SECRET }}
       # Dedicated web-function transport credentials, separate from deployment tokens.
       DENALI_MODAL_API_PROXY_KEY: ${{ secrets.DENALI_MODAL_API_PROXY_KEY }}
       DENALI_MODAL_API_PROXY_SECRET: ${{ secrets.DENALI_MODAL_API_PROXY_SECRET }}
+      DENALI_TRANSILIENCE_DEV_API_PROXY_KEY: ${{ secrets.DENALI_TRANSILIENCE_DEV_API_PROXY_KEY }}
+      DENALI_TRANSILIENCE_DEV_API_PROXY_SECRET: ${{ secrets.DENALI_TRANSILIENCE_DEV_API_PROXY_SECRET }}
       DENALI_ENABLE_SHARED_JIRA_READS: ${{ vars.DENALI_ENABLE_SHARED_JIRA_READS || 'false' }}
       DENALI_PLATFORM_GOOGLE_WORKSPACE_ENABLED: ${{ vars.DENALI_PLATFORM_GOOGLE_WORKSPACE_ENABLED }}
       DENALI_NATIVE_CONNECTION_SETTINGS_PUBLISH_ENABLED: ${{ vars.DENALI_NATIVE_CONNECTION_SETTINGS_PUBLISH_ENABLED || 'false' }}

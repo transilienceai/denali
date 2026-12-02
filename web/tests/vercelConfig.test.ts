@@ -95,6 +95,31 @@ test("production and development ingress reject mismatched or unreviewed target 
   ]) assert.throws(() => apiIngressRewrite(environment), /Denali|MODAL_API_ORIGIN/);
 });
 
+test("destination workspace uses its own exact environment and runtime credential references", () => {
+  for (const [target, origin] of [
+    ["production", "https://transilience-dev-denali-prod--denali-production-api.modal.run"],
+    ["preview", "https://transilience-dev-denali-dev--denali-dev-api.modal.run"],
+    ["denali-dev", "https://transilience-dev-denali-dev--denali-dev-api.modal.run"],
+  ]) {
+    const route = apiIngressRewrite({
+      VERCEL_TARGET_ENV: target,
+      DENALI_MODAL_WORKSPACE: "transilience-dev",
+      MODAL_API_ORIGIN: origin,
+    });
+    assert.deepEqual(route.transforms?.map((transform) => transform.args), [
+      "$DENALI_TRANSILIENCE_DEV_API_PROXY_KEY", "$DENALI_TRANSILIENCE_DEV_API_PROXY_SECRET",
+    ]);
+    assert.equal(JSON.stringify(route).includes('"response.headers"'), false);
+  }
+  for (const environment of [
+    { VERCEL_ENV: "production", DENALI_MODAL_WORKSPACE: "transilience-dev", MODAL_API_ORIGIN: production },
+    { VERCEL_ENV: "preview", DENALI_MODAL_WORKSPACE: "transilience-dev", MODAL_API_ORIGIN: "https://transilience-dev-denali-prod--denali-production-api.modal.run" },
+    { VERCEL_ENV: "production", DENALI_MODAL_WORKSPACE: "transilience", MODAL_API_ORIGIN: "https://transilience-dev-denali-prod--denali-production-api.modal.run" },
+    { DENALI_MODAL_WORKSPACE: "unknown" },
+    { DENALI_MODAL_WORKSPACE: "" },
+  ]) assert.throws(() => apiIngressRewrite(environment), /Denali|MODAL_API_ORIGIN/);
+});
+
 test("configuration compilation retains runtime references even with credentials in the build environment", () => {
   const keySentinel = "wk-test-build-must-not-inline-20261202";
   const secretSentinel = "ws-test-build-must-not-inline-20261202";

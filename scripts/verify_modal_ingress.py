@@ -19,6 +19,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
+from modal_deployment_targets import EXECUTION_MODES, WORKSPACES, deployment_target
+
 REQUEST_TIMEOUT_SECONDS = 25
 METADATA_LIMIT_BYTES = 65536
 OPENAPI_LIMIT_BYTES = 4 * 1024 * 1024
@@ -26,14 +28,9 @@ READINESS_ATTEMPTS = 7
 READINESS_DELAY_SECONDS = 5
 READINESS_RETRY_STATUSES = frozenset({401, 404, 502, 503, 504})
 ORIGINS = {
-    "production": (
-        "https://transilience-denali-prod--denali-production-api.modal.run",
-        "https://denali.transilience.cloud",
-    ),
-    "development": (
-        "https://transilience-denali-dev--denali-dev-api.modal.run",
-        "https://denali-dev.transilience.cloud",
-    ),
+    environment: tuple(deployment_target(environment)[key] for key in (
+        "modal_origin", "web_origin",
+    )) for environment in ("production", "development")
 }
 
 
@@ -54,16 +51,42 @@ def configuration(
     modal_origin: str,
     web_origin: str,
     values: Mapping[str, str],
+    *,
+    workspace: str = "transilience",
 ) -> dict[str, str]:
-    if ORIGINS.get(environment) != (modal_origin, web_origin):
+    try:
+        target = deployment_target(environment, workspace)
+    except ValueError:
+        raise SmokeFailure("unreviewed ingress origin or environment") from None
+    if (target["modal_origin"], target["web_origin"]) != (modal_origin, web_origin):
         raise SmokeFailure("unreviewed ingress origin or environment")
-    key = values.get("DENALI_MODAL_API_PROXY_KEY", "")
-    secret = values.get("DENALI_MODAL_API_PROXY_SECRET", "")
+    key = values.get(target["proxy_key_name"], "")
+    secret = values.get(target["proxy_secret_name"], "")
     if not re.fullmatch(r"wk-[A-Za-z0-9_-]{1,256}", key) or not re.fullmatch(
         r"ws-[A-Za-z0-9_-]{1,256}", secret
     ):
         raise SmokeFailure("dedicated Modal API proxy credentials are missing or invalid")
     return {"Modal-Key": key, "Modal-Secret": secret}
+
+
+def deployment_identity(
+    environment: str, workspace: str, execution_mode: str, revision: str | None,
+) -> dict[str, str]:
+    if execution_mode not in EXECUTION_MODES:
+        raise SmokeFailure("unreviewed deployment execution mode")
+    if revision is None or re.fullmatch(r"[0-9a-f]{40}", revision) is None:
+        raise SmokeFailure("expected deployment revision must be a full commit SHA")
+    try:
+        target = deployment_target(environment, workspace)
+    except ValueError:
+        raise SmokeFailure("unreviewed ingress origin or environment") from None
+    return {
+        "workspace": workspace,
+        "environment": target["modal_environment"],
+        "app": target["app"],
+        "execution_mode": execution_mode,
+        "revision": revision,
+    }
 
 
 def get(origin: str, path: str, headers: Mapping[str, str], limit: int) -> Response:
@@ -133,20 +156,29 @@ def check(
     web_origin: str,
     values: Mapping[str, str],
     *,
+    workspace: str = "transilience",
+    execution_mode: str = "active",
+    expected_revision: str | None = None,
     include_development_routes: bool = False,
     request: Callable[[str, str, Mapping[str, str], int], Response] = get,
     pause: Callable[[float], None] = time.sleep,
 ) -> list[str]:
-    proxy_headers = configuration(environment, modal_origin, web_origin, values)
+    proxy_headers = configuration(
+        environment, modal_origin, web_origin, values, workspace=workspace,
+    )
+    identity = deployment_identity(environment, workspace, execution_mode, expected_revision)
     if include_development_routes and environment != "development":
         raise SmokeFailure("development route check requires the development environment")
     probes = [
         ("anonymous direct health", modal_origin, "/healthz", {}, 401, "edge"),
         ("authenticated direct health", modal_origin, "/healthz", proxy_headers, 200, "health"),
         ("Clerk direct boundary", modal_origin, "/v1/context", proxy_headers, 401, "clerk"),
-        ("same-origin health", web_origin, "/api/healthz", {}, 200, "health"),
-        ("Clerk same-origin boundary", web_origin, "/api/v1/context", {}, 401, "clerk"),
     ]
+    if execution_mode == "active":
+        probes.extend([
+            ("same-origin health", web_origin, "/api/healthz", {}, 200, "health"),
+            ("Clerk same-origin boundary", web_origin, "/api/v1/context", {}, 401, "clerk"),
+        ])
     if include_development_routes:
         probes.append((
             "development shared route", modal_origin, "/openapi.json", proxy_headers,
@@ -158,8 +190,19 @@ def check(
         try:
             for attempt in range(READINESS_ATTEMPTS):
                 response = request(origin, path, headers, limit)
+                awaiting_identity = False
+                if kind == "health" and response.status == 200:
+                    health = _json(response)
+                    observed = health.get("deployment")
+                    awaiting_identity = health.get("status") == "ready" and (
+                        not isinstance(observed, dict) or any(
+                            observed.get(key) != value for key, value in identity.items()
+                        )
+                    )
                 if (
-                    kind != "health" or response.status not in READINESS_RETRY_STATUSES
+                    kind != "health" or (
+                        response.status not in READINESS_RETRY_STATUSES and not awaiting_identity
+                    )
                     or attempt == READINESS_ATTEMPTS - 1
                 ):
                     break
@@ -170,6 +213,12 @@ def check(
                 raise SmokeFailure(f"expected HTTP {expected_status}, received {response.status}")
             if kind == "health" and _json(response).get("status") != "ready":
                 raise SmokeFailure("application health is not ready")
+            if kind == "health":
+                observed = _json(response).get("deployment")
+                if not isinstance(observed, dict) or any(
+                    observed.get(key) != value for key, value in identity.items()
+                ):
+                    raise SmokeFailure("deployment identity does not match the reviewed target")
             if kind == "clerk":
                 detail = _json(response).get("detail")
                 if not isinstance(detail, str) or not detail or response.authenticate != "Bearer":
@@ -183,12 +232,17 @@ def check(
         except Exception:
             raise SmokeFailure(f"{label}: request failed before a verified response") from None
         results.append(f"{label}: passed")
+    if execution_mode != "active":
+        results.append("direct staging checks only: public traffic acceptance was not performed")
     return results
 
 
 def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--environment", choices=tuple(ORIGINS), required=True)
+    parser.add_argument("--workspace", choices=WORKSPACES, default="transilience")
+    parser.add_argument("--execution-mode", choices=EXECUTION_MODES, default="active")
+    parser.add_argument("--expected-revision")
     parser.add_argument("--modal-origin", required=True)
     parser.add_argument("--web-origin", required=True)
     parser.add_argument("--preflight-only", action="store_true")
@@ -198,11 +252,19 @@ def main(arguments: list[str] | None = None) -> int:
         if options.preflight_only:
             configuration(
                 options.environment, options.modal_origin, options.web_origin, os.environ,
+                workspace=options.workspace,
             )
+            if options.expected_revision is not None:
+                deployment_identity(
+                    options.environment, options.workspace, options.execution_mode,
+                    options.expected_revision,
+                )
             print("Modal ingress configuration ready.")
         else:
             for result in check(
                 options.environment, options.modal_origin, options.web_origin, os.environ,
+                workspace=options.workspace, execution_mode=options.execution_mode,
+                expected_revision=options.expected_revision,
                 include_development_routes=options.include_development_routes,
             ):
                 print(result)

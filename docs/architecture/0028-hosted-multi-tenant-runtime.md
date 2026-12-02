@@ -271,6 +271,33 @@ function is not configured for collection in development.
 Local Compose mode remains supported for development with one configured tenant and no Clerk
 authorization. Local mode is not a production topology and must not weaken hosted defaults.
 
+### Workspace handoff readiness
+
+The [workspace migration runbook](../development/modal-workspace-migration.md)
+defines a development-first handoff from `transilience` to `transilience-dev`.
+The readiness release preserves the same environment-local core/provider/bridge
+Secret boundaries, Neon databases, Clerk identities and tenant-owned records.
+Each deployment pins its workspace, environment, App, reviewed SHA and execution
+mode identically during local graph construction and remote worker import.
+
+Standby blocks application HTTP requests/callbacks, producers and durable job
+execution. Draining blocks new requests/producers while explicitly permitted
+existing finite work can settle; queued GitHub continuations retain their durable
+checkpoint and availability. These are deployment fences, not tenant access
+controls or a global lease. Already-running containers retain their old mode.
+No destination may activate until a later reviewed handoff independently proves
+the old graph fully stopped. The first readiness operator therefore blocks
+destination activation, production drain and traffic cutover altogether.
+
+Private unscheduled operator snapshots use bounded repeatable read-only
+transactions to compare database identity, schema, tenant mappings, connection
+configuration, tenant-table counts and active job/checkpoint metadata. They do
+not expose a public API or alter rows. The destination requires a fresh source
+database fingerprint before its private snapshot can connect. Named Secret
+transfer is a separate explicit confidential operator workflow; it does not
+change provider identities or authorize destination AWS/GCP federation subjects.
+CLI/MCP consumer migration remains a later phase.
+
 ## Observability and acceptance
 
 Structured logs may carry Denali tenant UUID, connection UUID, job UUID, route, status, and bounded

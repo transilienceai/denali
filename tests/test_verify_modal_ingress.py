@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
 SPEC = importlib.util.spec_from_file_location(
     "verify_modal_ingress", ROOT / "scripts" / "verify_modal_ingress.py",
 )
@@ -23,30 +24,46 @@ VALUES = {
     "DENALI_MODAL_API_PROXY_KEY": "wk-synthetic-ingress-test",
     "DENALI_MODAL_API_PROXY_SECRET": "ws-synthetic-ingress-test",
 }
+NEW_VALUES = {
+    "DENALI_TRANSILIENCE_DEV_API_PROXY_KEY": "wk-synthetic-destination-test",
+    "DENALI_TRANSILIENCE_DEV_API_PROXY_SECRET": "ws-synthetic-destination-test",
+}
+SHA = "a" * 40
 
 
 def response(status, value, *, content_type="application/json", authenticate=""):
     return ingress.Response(status, content_type, json.dumps(value).encode(), authenticate)
 
 
-def healthy_responses(*, development=False):
+def healthy_responses(*, development=False, workspace="transilience", execution_mode="active"):
+    identity = ingress.deployment_identity(
+        "development" if development else "production", workspace, execution_mode, SHA,
+    )
+    health = {"status": "ready", "deployment": identity}
     result = [
         response(401, None, content_type="text/plain"),
-        response(200, {"status": "ready"}),
-        response(401, {"detail": "authentication required"}, authenticate="Bearer"),
-        response(200, {"status": "ready"}),
+        response(200, health),
         response(401, {"detail": "authentication required"}, authenticate="Bearer"),
     ]
+    if execution_mode == "active":
+        result.extend([
+            response(200, health),
+            response(401, {"detail": "authentication required"}, authenticate="Bearer"),
+        ])
     if development:
         result.append(response(200, {"paths": {"/v1/shared/connections": {}}}))
     return result
 
 
-def run_check(responses=None, *, development=False, values=None):
+def run_check(
+    responses=None, *, development=False, values=None, workspace="transilience",
+    execution_mode="active",
+):
     environment = "development" if development else "production"
-    modal, web = ingress.ORIGINS[environment]
+    target = ingress.deployment_target(environment, workspace)
+    modal, web = target["modal_origin"], target["web_origin"]
     remaining = iter(responses if responses is not None else healthy_responses(
-        development=development,
+        development=development, workspace=workspace, execution_mode=execution_mode,
     ))
     calls = []
 
@@ -56,6 +73,7 @@ def run_check(responses=None, *, development=False, values=None):
 
     return ingress.check(
         environment, modal, web, VALUES if values is None else values,
+        workspace=workspace, execution_mode=execution_mode, expected_revision=SHA,
         include_development_routes=development, request=request, pause=lambda _seconds: None,
     ), calls
 
@@ -144,6 +162,7 @@ def test_upstream_exception_and_body_cannot_leak_credentials_in_cli_errors(monke
     modal, web = ingress.ORIGINS["production"]
     assert ingress.main([
         "--environment", "production", "--modal-origin", modal, "--web-origin", web,
+        "--expected-revision", SHA,
     ]) == 1
     output = capsys.readouterr()
     assert secret not in output.err + output.out
@@ -234,6 +253,7 @@ def test_readiness_waits_for_modal_and_vercel_convergence_without_credentials_on
 
     results = ingress.check(
         "production", *ingress.ORIGINS["production"], VALUES,
+        expected_revision=SHA,
         request=request, pause=waits.append,
     )
     assert len(results) == 5
@@ -253,6 +273,7 @@ def test_readiness_failure_is_bounded_and_does_not_retry_timeouts():
     with pytest.raises(ingress.SmokeFailure, match="expected HTTP 200, received 401"):
         ingress.check(
             "production", *ingress.ORIGINS["production"], VALUES,
+            expected_revision=SHA,
             request=request, pause=waits.append,
         )
     assert len(calls) == 8
@@ -269,6 +290,7 @@ def test_readiness_failure_is_bounded_and_does_not_retry_timeouts():
     with pytest.raises(ingress.SmokeFailure, match="metadata deadline"):
         ingress.check(
             "production", *ingress.ORIGINS["production"], VALUES,
+            expected_revision=SHA,
             request=timed_out, pause=waits.append,
         )
     assert len(calls) == 2
@@ -317,5 +339,95 @@ def test_protected_workflows_separate_deployment_and_web_transport_credentials(d
     environment = workflow["jobs"]["deploy"]["env"]
     for name in ("DENALI_MODAL_API_PROXY_KEY", "DENALI_MODAL_API_PROXY_SECRET"):
         assert environment[name] == "${{ secrets." + name + " }}"
+    for name in NEW_VALUES:
+        assert environment[name] == "${{ secrets." + name + " }}"
     assert environment["MODAL_TOKEN_ID"] == "${{ secrets.MODAL_TOKEN_ID }}"
     assert environment["MODAL_TOKEN_SECRET"] == "${{ secrets.MODAL_TOKEN_SECRET }}"
+    for name in (
+        "DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_ID", "DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_SECRET",
+    ):
+        assert environment[name] == "${{ secrets." + name + " }}"
+    dispatch = workflow.get("on", workflow.get(True))["workflow_dispatch"]["inputs"]
+    assert dispatch["workspace"]["default"] == "current"
+    assert dispatch["execution_mode"]["default"] == "active"
+    assert "vars.DENALI_ACTIVE_MODAL_WORKSPACE || 'transilience'" in environment[
+        "DENALI_DEPLOYMENT_WORKSPACE"
+    ]
+    assert "DENALI_DEPLOYMENT_WORKSPACE" not in workflow["env"]
+    assert dispatch["migration_run_id"]["type"] == "string"
+    assert dispatch["database_fingerprint"]["type"] == "string"
+    assert dispatch["prepare_source_schema"]["type"] == "boolean"
+    assert dispatch["prepare_source_schema"]["default"] is False
+    assert "inputs.database_fingerprint" in environment["DENALI_DEPLOYMENT_DATABASE_FINGERPRINT"]
+    assert "inputs.migration_run_id" in workflow["run-name"]
+
+
+@pytest.mark.parametrize("development", [False, True])
+@pytest.mark.parametrize("execution_mode", ["standby", "draining"])
+def test_staging_checks_direct_destination_and_never_claim_public_traffic_acceptance(
+    development, execution_mode,
+):
+    results, calls = run_check(
+        development=development, workspace="transilience-dev", execution_mode=execution_mode,
+        values={**VALUES, **NEW_VALUES},
+    )
+    expected_target = ingress.deployment_target(
+        "development" if development else "production", "transilience-dev",
+    )
+    assert all(call[0] == expected_target["modal_origin"] for call in calls)
+    assert len(calls) == (4 if development else 3)
+    assert calls[1][2] == {
+        "Modal-Key": NEW_VALUES["DENALI_TRANSILIENCE_DEV_API_PROXY_KEY"],
+        "Modal-Secret": NEW_VALUES["DENALI_TRANSILIENCE_DEV_API_PROXY_SECRET"],
+    }
+    assert "public traffic acceptance was not performed" in results[-1]
+
+
+def test_destination_credentials_cannot_fall_back_to_legacy_pair():
+    with pytest.raises(ingress.SmokeFailure, match="credentials are missing or invalid"):
+        run_check(workspace="transilience-dev", execution_mode="standby", values=VALUES)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("workspace", "transilience-dev"),
+    ("environment", "denali-dev"),
+    ("app", "denali-dev"),
+    ("execution_mode", "standby"),
+    ("revision", "b" * 40),
+])
+@pytest.mark.parametrize("health_index", [1, 3])
+def test_healthy_wrong_backend_or_execution_mode_does_not_prove_cutover(field, value, health_index):
+    responses = healthy_responses()
+    identity = ingress.deployment_identity("production", "transilience", "active", SHA)
+    replacement = response(200, {
+        "status": "ready", "deployment": {**identity, field: value},
+    })
+    responses[health_index:health_index + 1] = [replacement] * ingress.READINESS_ATTEMPTS
+    with pytest.raises(ingress.SmokeFailure, match="deployment identity does not match"):
+        run_check(responses)
+
+
+def test_missing_identity_and_unpinned_revision_fail_closed_before_acceptance():
+    responses = healthy_responses()
+    responses[1:2] = [response(200, {"status": "ready"})] * ingress.READINESS_ATTEMPTS
+    with pytest.raises(ingress.SmokeFailure, match="deployment identity"):
+        run_check(responses)
+    calls = []
+    with pytest.raises(ingress.SmokeFailure, match="full commit SHA"):
+        ingress.check("production", *ingress.ORIGINS["production"], VALUES,
+                      request=lambda *args: calls.append(args))
+    assert calls == []
+
+
+def test_rolling_deployment_waits_boundedly_for_matching_revision_before_acceptance():
+    expected = healthy_responses()
+    old_identity = ingress.deployment_identity("production", "transilience", "active", "b" * 40)
+    old_health = response(200, {"status": "ready", "deployment": old_identity})
+    responses = iter([expected[0], old_health, *expected[1:3], old_health, *expected[3:]])
+    waits = []
+    results = ingress.check(
+        "production", *ingress.ORIGINS["production"], VALUES,
+        expected_revision=SHA, request=lambda *_args: next(responses), pause=waits.append,
+    )
+    assert len(results) == 5
+    assert waits == [5, 5]
