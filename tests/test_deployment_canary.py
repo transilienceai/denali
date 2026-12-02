@@ -163,57 +163,6 @@ def test_injected_memory_repository_cannot_bypass_canary_read_only(monkeypatch):
             pass
 
 
-def test_full_handoff_fingerprints_detect_same_count_row_changes(database):  # noqa: F811
-    from denali.deployment_readiness import (
-        database_identity_from_environment,
-        handoff_snapshot_from_environment,
-    )
-
-    repo = PostgresInventoryRepository(database)
-    tenant = repo.resolve_tenant("org_alpha")
-    environment = values(database)
-    environment["DENALI_DEPLOYMENT_DATABASE_FINGERPRINT"] = database_identity_from_environment(
-        environment
-    )["database_fingerprint"]
-    before = handoff_snapshot_from_environment(environment)
-    with psycopg.connect(database) as connection:
-        connection.execute("UPDATE denali_tenant SET last_seen_at=now() WHERE id=%s", (tenant,))
-    after = handoff_snapshot_from_environment(environment)
-    assert before["evidence_counts"] == after["evidence_counts"]
-    assert before["evidence_fingerprints"]["denali_tenant"]["count"] == 1
-    assert (
-        before["evidence_fingerprints"]["denali_tenant"]["rows_sha256"]
-        != (after["evidence_fingerprints"]["denali_tenant"]["rows_sha256"])
-    )
-    assert "org_alpha" not in str(before)
-
-
-def test_full_handoff_missing_pin_fails_before_any_connection(monkeypatch):
-    from denali.deployment_execution import DeploymentExecutionDeferred
-    from denali.deployment_readiness import handoff_snapshot_from_environment
-
-    monkeypatch.setattr(psycopg, "connect", lambda *a, **k: pytest.fail("database connection"))
-    with pytest.raises(DeploymentExecutionDeferred, match="identity is unverified"):
-        handoff_snapshot_from_environment(values("postgresql://reader:private@host/database"))
-
-
-def test_database_native_digest_handles_production_sized_table(database):  # noqa: F811
-    from denali.deployment_readiness import table_fingerprints
-
-    with psycopg.connect(database) as connection:
-        connection.execute("CREATE TABLE migration_budget_fixture (id integer, payload text)")
-        connection.execute(
-            "INSERT INTO migration_budget_fixture SELECT n, 'synthetic-'||n "
-            "FROM generate_series(1,160000) n"
-        )
-    with psycopg.connect(database) as connection:
-        connection.read_only = True
-        connection.execute("SET LOCAL statement_timeout='8000ms'")
-        result = table_fingerprints(connection, ["migration_budget_fixture"])
-        assert result["migration_budget_fixture"]["count"] == 160000
-        assert len(result["migration_budget_fixture"]["rows_sha256"]) == 64
-
-
 def test_hosted_standby_startup_never_migrates_even_if_constructor_default_requests_it(monkeypatch):
     monkeypatch.setenv("DENALI_DEPLOYMENT_EXECUTION_MODE", "standby")
     monkeypatch.setenv("DENALI_DSN", "postgresql://unused/synthetic")

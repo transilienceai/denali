@@ -65,6 +65,10 @@ printf 'deployment %s %s %s %s %s\n' "${DENALI_DEPLOYMENT_WORKSPACE:-}" \
         bin_dir / "python3",
         """#!/usr/bin/env bash
 set -euo pipefail
+if [[ "$*" == *"scripts/prove_modal_deployment_owner.py"* ]]; then
+  if [[ "${FAKE_OWNER_PROOF_FAIL:-false}" == "true" ]]; then exit 1; fi
+  exit 0
+fi
 if [[ "$*" == *"scripts/verify_modal_ingress.py"* ]]; then
   if [[ "$*" == *"--preflight-only"* ]]; then
     exec "${FAKE_PYTHON}" "$@"
@@ -91,8 +95,7 @@ exec "${FAKE_PYTHON}" "$@"
         "DENALI_MODAL_API_PROXY_SECRET": "ws-synthetic-deploy-test",
         "MODAL_TOKEN_ID": "ak-synthetic-service-user-test",
         "MODAL_TOKEN_SECRET": "as-synthetic-service-user-test",
-        "DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_ID": "ak-synthetic-destination-service-test",
-        "DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_SECRET": "as-synthetic-destination-service-test",
+        "DENALI_ACTIVE_DATABASE_FINGERPRINT": "b" * 64,
         "FAKE_GIT_STATUS": "",
         "FAKE_HEAD_SHA": SHA,
         "FAKE_REPOSITORY_ROOT": str(SCRIPT.parents[1]),
@@ -251,125 +254,45 @@ def test_production_deploy_rejects_empty_jira_selector_before_modal(tmp_path: Pa
     assert not (tmp_path / "calls.log").exists()
 
 
-@pytest.mark.parametrize("mode", ["standby", "canary"])
-def test_destination_staging_selects_its_own_credentials_and_skips_migrations(tmp_path, mode):
-    result = _run(
-        tmp_path, "--confirm-production", "--workspace", "transilience-dev",
-        "--execution-mode", mode,
-        GITHUB_ACTIONS="true", GITHUB_REF="refs/heads/main", GITHUB_SHA=SHA,
-        DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_ID="ak-synthetic-destination-service-test",
-        DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_SECRET="as-synthetic-destination-service-test",
-        DENALI_TRANSILIENCE_DEV_API_PROXY_KEY="wk-synthetic-destination-test",
-        DENALI_TRANSILIENCE_DEV_API_PROXY_SECRET="ws-synthetic-destination-test",
-        DENALI_DEPLOYMENT_DATABASE_FINGERPRINT="f" * 64,
-    )
+def test_source_release_does_not_require_any_destination_credentials(tmp_path):
+    result = _run(tmp_path, "--confirm-production", GITHUB_ACTIONS="true",
+                  GITHUB_REF="refs/heads/main", GITHUB_SHA=SHA)
     assert result.returncode == 0, result.stderr
-    calls = (tmp_path / "calls.log").read_text()
-    assert "migrate_database" not in calls
-    assert "database_status" not in calls
-    assert "modal deploy --env denali-prod modal_app.py" in calls
-    assert f"deployment transilience-dev denali-prod denali-production {mode} {SHA}" in calls
-    assert "https://transilience-dev-denali-prod--denali-production-api.modal.run" in calls
-    assert f"--workspace transilience-dev --execution-mode {mode}" in calls
+    assert "transilience-dev" not in (tmp_path / "calls.log").read_text()
 
 
-@pytest.mark.parametrize("workspace,mode,reason", [
-    ("transilience-dev", "active", "reviewed database fingerprint"),
-    ("transilience", "standby", "future reviewed cutover gate"),
-    ("transilience", "draining", "future reviewed cutover gate"),
-    ("unexpected", "standby", "invalid choice"),
-    ("", "standby", "invalid choice"),
-    ("transilience", "unexpected", "unreviewed deployment execution mode"),
+@pytest.mark.parametrize("arguments", [
+    ("--workspace", "transilience-dev"), ("--execution-mode", "standby"),
+    ("--prepare-source-schema",), ("--database-fingerprint", "b" * 64),
 ])
-def test_unreviewed_or_ungated_deployment_target_never_reaches_modal(
-    tmp_path, workspace, mode, reason,
-):
-    result = _run(tmp_path, "--confirm-production", "--workspace", workspace,
-                  "--execution-mode", mode)
-    assert result.returncode != 0
-    assert reason in result.stderr
+def test_retired_migration_arguments_cannot_reach_modal(tmp_path, arguments):
+    result = _run(tmp_path, "--confirm-production", *arguments)
+    assert result.returncode == 2
     assert not (tmp_path / "calls.log").exists()
 
 
-def test_wrong_authenticated_workspace_is_rejected_before_any_modal_mutation(tmp_path):
+@pytest.mark.parametrize("override", [
+    {"DENALI_DEPLOYMENT_WORKSPACE": "transilience-dev"},
+    {"DENALI_DEPLOYMENT_EXECUTION_MODE": "canary"},
+    {"DENALI_DEPLOYMENT_EXECUTION_MODE": "standby"},
+    {"DENALI_DEPLOYMENT_PREPARE_SOURCE_SCHEMA": "true"},
+    {"DENALI_ACTIVE_DATABASE_FINGERPRINT": ""},
+])
+def test_wrong_workspace_mode_or_missing_pin_is_refused_before_modal(tmp_path, override):
+    result = _run(tmp_path, "--confirm-production", **override)
+    assert result.returncode == 2
+    assert not (tmp_path / "calls.log").exists()
+
+
+def test_source_proof_failure_prevents_mutations(tmp_path):
+    result = _run(tmp_path, "--confirm-production", FAKE_OWNER_PROOF_FAIL="true")
+    assert result.returncode == 1
+    assert not (tmp_path / "calls.log").exists()
+
+
+def test_real_source_workspace_is_verified_even_after_proof(tmp_path):
     result = _run(tmp_path, "--confirm-production", FAKE_MODAL_WORKSPACE="transilience-dev")
     assert result.returncode == 1
-    assert "Deployment ownership proof failed" in result.stderr
-    assert "ak-synthetic-sensitive-metadata" not in result.stdout + result.stderr
-    assert not (tmp_path / "calls.log").exists()
-
-
-def test_destination_does_not_fall_back_to_a_legacy_deployment_token(tmp_path):
-    result = _run(
-        tmp_path, "--confirm-production", "--workspace", "transilience-dev",
-        "--execution-mode", "standby",
-        GITHUB_ACTIONS="true", GITHUB_REF="refs/heads/main", GITHUB_SHA=SHA,
-        DENALI_TRANSILIENCE_DEV_API_PROXY_KEY="wk-synthetic-destination-test",
-        DENALI_TRANSILIENCE_DEV_API_PROXY_SECRET="ws-synthetic-destination-test",
-        DENALI_DEPLOYMENT_DATABASE_FINGERPRINT="f" * 64,
-        DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_ID="",
-        DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_SECRET="",
-    )
-    assert result.returncode == 2
-    assert "Selected workspace deployment credentials are missing" in result.stderr
-    assert not (tmp_path / "calls.log").exists()
-
-
-@pytest.mark.parametrize("fingerprint", ["", "f" * 63, "F" * 64, "not-a-fingerprint"])
-def test_destination_requires_source_database_pin_before_any_modal_action(tmp_path, fingerprint):
-    result = _run(
-        tmp_path, "--confirm-production", "--workspace", "transilience-dev",
-        "--execution-mode", "standby",
-        DENALI_DEPLOYMENT_DATABASE_FINGERPRINT=fingerprint,
-    )
-    assert result.returncode == 2
-    assert "reviewed database fingerprint" in result.stderr
-    assert not (tmp_path / "calls.log").exists()
-
-
-def test_production_schema_preparation_exception_is_never_available(tmp_path):
-    result = _run(tmp_path, "--confirm-production", "--prepare-source-schema")
-    assert result.returncode == 2
-    assert "restricted to development standby" in result.stderr
-    assert not (tmp_path / "calls.log").exists()
-
-
-def test_new_owner_push_uses_persistent_database_pin_and_its_own_deployment_pair(tmp_path):
-    result = _run(
-        tmp_path, "--confirm-production", "--workspace", "transilience-dev",
-        "--execution-mode", "active",
-        GITHUB_ACTIONS="true", GITHUB_REF="refs/heads/main", GITHUB_SHA=SHA,
-        DENALI_ACTIVE_MODAL_WORKSPACE="transilience-dev",
-        DENALI_ACTIVE_DATABASE_FINGERPRINT="f" * 64,
-        DENALI_TRANSILIENCE_DEV_API_PROXY_KEY="wk-synthetic-destination-test",
-        DENALI_TRANSILIENCE_DEV_API_PROXY_SECRET="ws-synthetic-destination-test",
-    )
-    assert result.returncode == 0, result.stderr
-    calls = (tmp_path / "calls.log").read_text()
-    assert "modal run --env denali-prod modal_app.py::migrate_database" in calls
-    assert f"--tag dn-a-{SHA}" in calls
-    assert f"deployment transilience-dev denali-prod denali-production active {SHA}" in calls
-
-
-def test_normal_release_cannot_select_a_different_active_owner(tmp_path):
-    result = _run(
-        tmp_path, "--confirm-production", "--workspace", "transilience-dev",
-        "--execution-mode", "active", DENALI_DEPLOYMENT_DATABASE_FINGERPRINT="f" * 64,
-        DENALI_TRANSILIENCE_DEV_API_PROXY_KEY="wk-synthetic-destination-test",
-        DENALI_TRANSILIENCE_DEV_API_PROXY_SECRET="ws-synthetic-destination-test",
-    )
-    assert result.returncode == 1
-    assert "Deployment ownership proof failed" in result.stderr
-    assert not (tmp_path / "calls.log").exists()
-
-
-def test_active_release_requires_opposite_api_credentials_before_any_modal_mutation(tmp_path):
-    result = _run(
-        tmp_path, "--confirm-production",
-        GITHUB_ACTIONS="true", GITHUB_REF="refs/heads/main", GITHUB_SHA=SHA,
-        DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_ID="",
-        DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_SECRET="",
-    )
-    assert result.returncode == 1
-    assert "Deployment ownership proof failed" in result.stderr
+    assert "authenticated Modal workspace" in result.stderr
+    assert "ak-synthetic-sensitive-metadata" not in result.stderr
     assert not (tmp_path / "calls.log").exists()

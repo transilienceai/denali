@@ -1,4 +1,4 @@
-"""Offline ownership proof; no CLI, SDK, provider, or database is contacted."""
+"""Ordinary releases prove only the fixed source owner; no destination credentials."""
 
 from __future__ import annotations
 
@@ -13,291 +13,248 @@ import yaml
 
 ROOT = Path(__file__).parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-try:
-    spec = importlib.util.spec_from_file_location(
-        "modal_owner_under_test", ROOT / "scripts/prove_modal_deployment_owner.py",
-    )
-    assert spec and spec.loader
-    owner = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(owner)
-finally:
-    sys.path.remove(str(ROOT / "scripts"))
-
-SHA = "a" * 40
-FINGERPRINT = "b" * 64
+spec = importlib.util.spec_from_file_location(
+    "source_owner", ROOT / "scripts/prove_modal_deployment_owner.py"
+)
+owner = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(owner)
+SHA, FINGERPRINT = "a" * 40, "b" * 64
 SECRET = "synthetic-sensitive-cli-metadata"
 VALUES = {
-    "GITHUB_ACTIONS": "true", "MODAL_TOKEN_ID": "ak-synthetic-source",
+    "GITHUB_ACTIONS": "true",
+    "MODAL_TOKEN_ID": "ak-synthetic-source",
     "MODAL_TOKEN_SECRET": "as-synthetic-source",
-    "DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_ID": "ak-synthetic-destination",
-    "DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_SECRET": "as-synthetic-destination",
-    "DENALI_ACTIVE_MODAL_WORKSPACE": "transilience",
     "DENALI_DEPLOYMENT_DATABASE_FINGERPRINT": FINGERPRINT,
 }
 
 
 class FakeRunner:
-    def __init__(self, environment="production"):
-        self.environment = environment
-        self.calls = []
-        self.graphs = {workspace: [] for workspace in owner.WORKSPACES}
-        self.containers = []
-        self.safety = {}
-        self.history = [{"version": "v1", "tag": "dn-s-" + SHA}]
-        self.stats = [{"id": "fu-synthetic", "schedule": None, "running": 0, "backlog": 0}]
-        self.reviewed = True
+    def __init__(self, environment="production", mode="active"):
+        self.calls, self.environment, self.reviewed = [], environment, True
         self.wrong_identity = False
-        self.add("transilience", "deployed", "active")
-
-    def add(self, workspace, state, mode="standby"):
-        target = owner.deployment_target(self.environment, workspace)
-        info = {"app_id": "ap-" + workspace.replace("-", ""),
-                "description": target["app"], "lifecycle": {"state": state, "version": 1},
-                "functions": {"api": {"id": "fu-synthetic", "summary": {}}}, "servers": {}}
-        self.graphs[workspace].append(info)
-        self.safety[workspace] = {
-            "protocol": 1, "identity": {"workspace": workspace,
-                "environment": target["modal_environment"], "app": target["app"],
-                "execution_mode": mode, "revision": SHA},
-            "database_fingerprint": FINGERPRINT, "schema_preparation": False,
-            "runtime_fences": True,
+        target = owner.deployment_target(environment)
+        self.apps = [{"app_id": "ap-source", "description": target["app"]}]
+        self.info = {
+            "app_id": "ap-source",
+            "description": target["app"],
+            "lifecycle": {"state": "deployed", "version": 1},
         }
-        return info
+        self.safety = {
+            "protocol": 1,
+            "identity": {
+                "workspace": "transilience",
+                "environment": target["modal_environment"],
+                "app": target["app"],
+                "execution_mode": mode,
+                "revision": SHA,
+            },
+            "database_fingerprint": FINGERPRINT,
+            "schema_preparation": False,
+            "runtime_fences": True,
+            "clerk_environment": environment,
+        }
+        self.history = [
+            {"version": "v1", "tag": "dn-" + ("a" if mode == "active" else "s") + "-" + SHA}
+        ]
 
     def __call__(self, command, **options):
         self.calls.append((command, options))
         if command[0] == "git":
             return subprocess.CompletedProcess(command, 0 if self.reviewed else 1, "", "")
         values = options["env"]
+        assert not any(name.startswith("DENALI_TRANSILIENCE_DEV_") for name in values)
+        assert "DENALI_MIGRATION_GITHUB_TOKEN" not in values
+        assert "DENALI_MIGRATION_VERCEL_TOKEN" not in values
         if "--profile" in command:
-            workspace = command[command.index("--profile") + 1]
-            assert "MODAL_TOKEN_ID" not in values and "MODAL_TOKEN_SECRET" not in values
+            assert command[command.index("--profile") + 1] == "transilience"
+            assert "MODAL_TOKEN_ID" not in values
+        elif values.get("GITHUB_ACTIONS") != "true" and command[0] == sys.executable:
+            assert values["MODAL_PROFILE"] == "transilience"
+            assert "MODAL_TOKEN_ID" not in values
         else:
-            workspace = "transilience-dev" if values.get("MODAL_TOKEN_ID") == (
-                VALUES["DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_ID"]
-            ) else "transilience"
-        target = owner.deployment_target(self.environment, workspace)
+            assert values["MODAL_TOKEN_ID"] == VALUES["MODAL_TOKEN_ID"]
+        target = owner.deployment_target(self.environment)
         if command[1:3] == ["token", "info"]:
-            identity = "ac-wrong" if self.wrong_identity else target["workspace_id"]
-            text = f"Token: {SECRET}\nWorkspace: {workspace} ({identity})\n"
+            workspace = "transilience-dev" if self.wrong_identity else "transilience"
+            text = f"Token: {SECRET}\nWorkspace: {workspace} ({target['workspace_id']})\n"
             return subprocess.CompletedProcess(command, 0, text, "")
         if command[0] == sys.executable:
-            program = command[2]
-            if program == owner.SAFETY_PROGRAM:
-                value = self.safety[workspace]
-            else:
-                assert program == owner.STATS_PROGRAM
-                value = self.stats
+            assert command[2] == owner.SAFETY_PROGRAM
+            value = self.safety
         elif command[1:3] == ["app", "list"]:
-            value = self.graphs[workspace]
+            value = self.apps
         elif command[1:3] == ["app", "info"]:
-            value = next(info for info in self.graphs[workspace] if info["app_id"] == command[3])
-        elif command[1:3] == ["container", "list"]:
-            value = self.containers
+            value = self.info
         else:
             assert command[1:3] == ["app", "history"]
             value = self.history
         return subprocess.CompletedProcess(command, 0, json.dumps(value), "")
 
 
-def test_strict_first_activation_proves_both_actual_workspaces_and_absent_opposite():
+@pytest.mark.parametrize(
+    "environment,mode",
+    [("production", "active"), ("development", "active"), ("development", "standby")],
+)
+def test_source_only_release_with_no_destination_or_admin_secrets(environment, mode):
+    runner = FakeRunner(environment, mode)
+    receipt = owner.prove_normal_deployment(environment, "transilience", mode, VALUES, run=runner)
+    assert receipt["workspace"] == "transilience"
+    assert receipt["current_revision"] == SHA
+    assert receipt["current_mode"] == mode
+    assert SECRET not in json.dumps(receipt)
+    assert runner.calls[0][0] == ["modal", "token", "info"]
+    assert runner.calls[-1][0] == ["git", "merge-base", "--is-ancestor", SHA, "HEAD"]
+    assert all(options["timeout"] == 25 for _, options in runner.calls)
+    assert not any(
+        verb in str(command)
+        for command, _ in runner.calls
+        for verb in ("spawn", "migrate_database", "app stop", "app deploy")
+    )
+
+
+def test_local_source_profile_does_not_inherit_ambient_or_retired_credentials():
     runner = FakeRunner()
-    result = owner.prove_opposite_retired("production", "transilience", VALUES, run=runner)
-    assert result["opposite_state"] == "retired" and result["opposite_app_count"] == 0
-    assert all(command[1:3] == ["token", "info"] for command, _ in runner.calls[:2])
-    assert [options["env"]["MODAL_TOKEN_ID"] for _, options in runner.calls[:2]] == [
-        VALUES["MODAL_TOKEN_ID"], VALUES["DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_ID"],
-    ]
-    assert SECRET not in json.dumps(result)
+    values = {
+        **VALUES,
+        "GITHUB_ACTIONS": "false",
+        "MODAL_PROFILE": "wrong",
+        "DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_ID": SECRET,
+        "DENALI_MIGRATION_VERCEL_TOKEN": SECRET,
+    }
+    assert (
+        owner.prove_normal_deployment("production", "transilience", "active", values, run=runner)[
+            "workspace"
+        ]
+        == "transilience"
+    )
+    assert runner.calls[0][0][-2:] == ["--profile", "transilience"]
 
 
-def test_strict_retirement_checks_stopped_application_and_zero_remaining_containers():
+@pytest.mark.parametrize(
+    "workspace,mode",
+    [
+        ("transilience-dev", "active"),
+        ("transilience-dev", "standby"),
+        ("transilience", "canary"),
+        ("transilience", "draining"),
+    ],
+)
+def test_retired_or_nonordinary_target_refused_before_authentication(workspace, mode):
     runner = FakeRunner()
-    runner.add("transilience-dev", "stopped")
-    assert owner.prove_opposite_retired(
-        "production", "transilience", VALUES, run=runner,
-    )["opposite_state"] == "retired"
-    runner.containers = [{"container_id": "ta-synthetic"}]
-    with pytest.raises(owner.DeploymentProofError, match="still has containers"):
-        owner.prove_opposite_retired("production", "transilience", VALUES, run=runner)
-
-
-@pytest.mark.parametrize("field", ["running", "backlog"])
-def test_stopped_app_must_also_have_no_surviving_function_inputs(field):
-    runner = FakeRunner()
-    runner.add("transilience-dev", "stopped")
-    runner.stats[0][field] = 1
-    with pytest.raises(owner.DeploymentProofError, match="scheduled or pending"):
-        owner.prove_opposite_retired("production", "transilience", VALUES, run=runner)
-
-
-def test_stopped_app_does_not_need_historical_schedule_removal_after_retirement():
-    runner = FakeRunner()
-    runner.add("transilience-dev", "stopped")
-    runner.stats[0]["schedule"] = "every minute"
-    assert owner.prove_opposite_retired("production", "transilience", VALUES, run=runner)[
-        "opposite_state"
-    ] == "retired"
-
-
-def test_first_activation_never_accepts_even_verified_live_standby():
-    runner = FakeRunner()
-    runner.add("transilience-dev", "deployed")
-    with pytest.raises(owner.DeploymentProofError, match="fully stopped"):
-        owner.prove_opposite_retired("production", "transilience", VALUES, run=runner)
-
-
-def test_normal_current_owner_upgrade_accepts_only_verified_never_active_standby():
-    runner = FakeRunner()
-    runner.add("transilience-dev", "deployed")
-    result = owner.prove_normal_deployment("production", "transilience", "active", VALUES,
-                                         run=runner)
-    assert result["opposite_state"] == "verified_never_active_standby"
-    assert sum(command[0] == sys.executable and command[2] == owner.STATS_PROGRAM
-               for command, _ in runner.calls) == 1
-
-
-def test_initial_legacy_source_upgrade_with_no_opposite_does_not_need_new_runtime_function():
-    runner = FakeRunner()
-    runner.safety.clear()
-    assert owner.prove_normal_deployment("production", "transilience", "active", VALUES,
-                                         run=runner)["opposite_state"] == "retired"
-    assert not any(command[0] == sys.executable for command, _ in runner.calls)
-
-
-@pytest.mark.parametrize("mode", ["active", "draining"])
-def test_normal_old_source_reactivation_cannot_override_protected_new_owner(mode):
-    runner = FakeRunner()
-    with pytest.raises(owner.DeploymentProofError, match="protected owner selector"):
-        owner.prove_normal_deployment("production", "transilience", mode, {
-            **VALUES, "DENALI_ACTIVE_MODAL_WORKSPACE": "transilience-dev",
-        }, run=runner)
+    with pytest.raises(owner.DeploymentProofError):
+        owner.prove_normal_deployment("production", workspace, mode, VALUES, run=runner)
     assert not runner.calls
 
 
-@pytest.mark.parametrize("name", ["MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET",
-                                  "DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_ID",
-                                  "DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_SECRET"])
-def test_missing_either_workspace_credential_never_falls_back_or_calls_modal(name):
+@pytest.mark.parametrize("missing", ["MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"])
+def test_missing_source_credential_fails_before_any_metadata(missing):
     runner = FakeRunner()
-    with pytest.raises(owner.DeploymentProofError, match="both workspace"):
-        owner.prove_opposite_retired("production", "transilience", {**VALUES, name: ""},
-                                     run=runner)
+    with pytest.raises(owner.DeploymentProofError, match="actual source"):
+        owner.prove_normal_deployment(
+            "production", "transilience", "active", {**VALUES, missing: ""}, run=runner
+        )
     assert not runner.calls
 
 
-def test_actual_workspace_mismatch_fails_before_application_inspection_and_hides_cli_token():
+def test_wrong_real_workspace_never_reaches_app_metadata_or_leaks_output():
     runner = FakeRunner()
     runner.wrong_identity = True
-    with pytest.raises(owner.DeploymentProofError, match="actual workspace") as error:
-        owner.prove_opposite_retired("production", "transilience", VALUES, run=runner)
-    assert SECRET not in str(error.value)
-    assert len(runner.calls) == 1
+    with pytest.raises(owner.DeploymentProofError, match="actual source") as error:
+        owner.prove_normal_deployment("production", "transilience", "active", VALUES, run=runner)
+    assert len(runner.calls) == 1 and SECRET not in str(error.value)
 
 
-def test_local_named_profiles_ignore_ambient_credentials_for_both_owners():
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"schema_preparation": True},
+        {"runtime_fences": False},
+        {"database_fingerprint": "c" * 64},
+        {"protocol": 2},
+        {"clerk_environment": "development"},
+    ],
+)
+def test_runtime_pin_and_fences_are_verified(change):
     runner = FakeRunner()
-    owner.prove_opposite_retired("production", "transilience", {
-        **VALUES, "GITHUB_ACTIONS": "false", "MODAL_PROFILE": "unrelated",
-    }, run=runner)
-    assert [command[command.index("--profile") + 1] for command, _ in runner.calls[:2]] == [
-        "transilience", "transilience-dev",
-    ]
-
-
-@pytest.mark.parametrize("history", [
-    [{"version": "v1", "tag": ""}],
-    [{"version": "v1", "tag": "dn-a-" + SHA}],
-    [{"version": "v1", "tag": "dn-c-" + SHA}],
-    [{"version": "v2", "tag": "dn-s-" + SHA}],
-    [{"version": "v1", "tag": "dn-s-" + "c" * 40}],
-])
-def test_standby_history_cannot_hide_unknown_prior_active_or_incomplete_versions(history):
-    runner = FakeRunner()
-    runner.add("transilience-dev", "deployed")
-    runner.history = history
-    with pytest.raises(owner.DeploymentProofError, match="standby"):
-        owner.prove_normal_deployment("production", "transilience", "active", VALUES,
-                                     run=runner)
-
-
-def test_unreviewed_standby_revision_is_rejected():
-    runner = FakeRunner()
-    runner.add("transilience-dev", "deployed")
-    runner.reviewed = False
-    with pytest.raises(owner.DeploymentProofError, match="not reviewed"):
-        owner.prove_normal_deployment("production", "transilience", "active", VALUES,
-                                     run=runner)
-
-
-@pytest.mark.parametrize("change", [
-    {"schedule": "every minute"}, {"running": 1}, {"backlog": 1}, {"running": False},
-])
-def test_every_standby_function_must_have_no_schedule_running_input_or_backlog(change):
-    runner = FakeRunner()
-    runner.add("transilience-dev", "deployed")
-    runner.stats[0].update(change)
-    with pytest.raises(owner.DeploymentProofError, match="scheduled or pending"):
-        owner.prove_normal_deployment("production", "transilience", "active", VALUES,
-                                     run=runner)
-
-
-@pytest.mark.parametrize("change", [
-    {"schema_preparation": True}, {"runtime_fences": False},
-    {"database_fingerprint": "c" * 64}, {"protocol": 2},
-])
-def test_standby_runtime_and_database_fences_must_match_protected_pin(change):
-    runner = FakeRunner()
-    runner.add("transilience-dev", "deployed")
-    runner.safety["transilience-dev"].update(change)
+    runner.safety.update(change)
     with pytest.raises(owner.DeploymentProofError, match="fence is unverified"):
-        owner.prove_normal_deployment("production", "transilience", "active", VALUES,
-                                     run=runner)
+        owner.prove_normal_deployment("production", "transilience", "active", VALUES, run=runner)
 
 
-def test_canary_and_nonroutine_active_must_retire_the_old_owner():
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("workspace", "transilience-dev"),
+        ("environment", "denali-dev"),
+        ("app", "denali-dev"),
+        ("revision", "unknown"),
+    ],
+)
+def test_wrong_runtime_identity_refused(field, value):
     runner = FakeRunner()
-    runner.add("transilience-dev", "deployed")
-    runner.safety["transilience"]["identity"]["execution_mode"] = "canary"
-    for mode in ("canary", "active"):
-        with pytest.raises(owner.DeploymentProofError, match="fully stopped"):
-            owner.prove_normal_deployment("production", "transilience", mode, VALUES, run=runner)
+    runner.safety["identity"][field] = value
+    with pytest.raises(owner.DeploymentProofError, match="fence is unverified"):
+        owner.prove_normal_deployment("production", "transilience", "active", VALUES, run=runner)
 
 
-def test_standby_deployment_may_coexist_without_claiming_active_ownership():
+@pytest.mark.parametrize("case", ["absent", "duplicate", "stopped", "mismatched-info"])
+def test_unique_deployed_source_required(case):
     runner = FakeRunner()
-    assert owner.prove_normal_deployment("production", "transilience-dev", "standby", {},
-                                         run=runner)["active_upgrade"] is False
-    assert not runner.calls
+    if case == "absent":
+        runner.apps = []
+    elif case == "duplicate":
+        runner.apps *= 2
+    elif case == "stopped":
+        runner.info["lifecycle"]["state"] = "stopped"
+    else:
+        runner.info["description"] = "different-app"
+    with pytest.raises(owner.DeploymentProofError):
+        owner.prove_normal_deployment("production", "transilience", "active", VALUES, run=runner)
 
 
-def test_metadata_timeout_is_sanitized_and_not_immediately_retried():
+@pytest.mark.parametrize("case", ["not-reviewed", "wrong-history", "duplicate-version"])
+def test_reviewed_runtime_revision_must_match_exact_current_history(case):
+    runner = FakeRunner()
+    if case == "not-reviewed":
+        runner.reviewed = False
+    elif case == "wrong-history":
+        runner.history[0]["tag"] = "dn-a-" + "c" * 40
+    else:
+        runner.history *= 2
+    with pytest.raises(owner.DeploymentProofError, match="not reviewed history"):
+        owner.prove_normal_deployment("production", "transilience", "active", VALUES, run=runner)
+
+
+def test_metadata_timeout_is_fixed_and_never_retried():
     calls = []
 
-    def timeout(*arguments, **_kwargs):
-        calls.append(arguments)
+    def timeout(*args, **kwargs):
+        calls.append(args)
         raise TimeoutError(SECRET)
 
     with pytest.raises(owner.DeploymentProofError) as error:
-        owner.prove_opposite_retired("production", "transilience", VALUES, run=timeout)
+        owner.prove_normal_deployment("production", "transilience", "active", VALUES, run=timeout)
     assert len(calls) == 1 and SECRET not in str(error.value)
 
 
-def test_workflows_serialize_with_handoff_and_keep_persistent_owner_database_pin():
-    policy = json.loads((ROOT / "docs/platform/delivery-policy.json").read_text())
-    assert "scripts/prove_modal_deployment_owner.py" in policy["watched_paths"]
-    assert "tests/test_modal_deployment_owner.py" in policy["watched_paths"]
+def test_protected_workflows_have_no_destination_or_migration_dispatch_authority():
+    assert not (ROOT / ".github/workflows/migrate-modal-workspace.yml").exists()
     for environment in ("production", "development"):
-        document = yaml.safe_load((ROOT / ".github/workflows" / (
-            f"deploy-modal-{environment}.yml"
-        )).read_text())
-        assert document["concurrency"] == {
-            "group": "denali-modal-" + environment, "cancel-in-progress": False,
-        }
+        text = (ROOT / f".github/workflows/deploy-modal-{environment}.yml").read_text()
+        document = yaml.safe_load(text)
+        dispatch = document.get("on", document.get(True))["workflow_dispatch"]["inputs"]
+        assert set(dispatch) == {"expected_sha"}
+        assert "DENALI_TRANSILIENCE_DEV_" not in text
+        assert "DENALI_MIGRATION_" not in text
         settings = document["jobs"]["deploy"]["env"]
-        assert "vars.DENALI_ACTIVE_DATABASE_FINGERPRINT" in settings[
-            "DENALI_DEPLOYMENT_DATABASE_FINGERPRINT"
-        ]
-        assert settings["DENALI_ACTIVE_MODAL_WORKSPACE"] == (
-            "${{ vars.DENALI_ACTIVE_MODAL_WORKSPACE || 'transilience' }}"
+        assert settings["DENALI_DEPLOYMENT_WORKSPACE"] == "transilience"
+        assert (
+            "vars.DENALI_ACTIVE_DATABASE_FINGERPRINT"
+            in settings["DENALI_DEPLOYMENT_DATABASE_FINGERPRINT"]
         )
+        assert settings["DENALI_DEPLOYMENT_EXECUTION_MODE"] == (
+            "active"
+            if environment == "production"
+            else "${{ vars.DENALI_DEVELOPMENT_EXECUTION_MODE || 'standby' }}"
+        )
+        assert document["concurrency"]["cancel-in-progress"] is False

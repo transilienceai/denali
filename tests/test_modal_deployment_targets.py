@@ -21,20 +21,15 @@ SPEC.loader.exec_module(targets)
     ("production", "denali-prod", "denali-production"),
     ("development", "denali-dev", "denali-dev"),
 ])
-def test_exact_tuple_preserves_application_environment_when_workspace_name_contains_dev(
-    environment, modal_environment, app,
-):
-    old = targets.deployment_target(environment)
-    new = targets.deployment_target(environment, "transilience-dev")
-    for target in (old, new):
-        assert target["modal_environment"] == modal_environment
-        assert target["app"] == app
-        assert target["web_origin"] == old["web_origin"]
-        assert target["core_secret"] == old["core_secret"]
-    assert new["modal_origin"] != old["modal_origin"]
-    assert new["workspace_id"] != old["workspace_id"]
-    assert new["proxy_key_name"] != old["proxy_key_name"]
-    assert new["deployment_token_id_name"] != old["deployment_token_id_name"]
+def test_exact_tuple_pins_source_workspace_and_environment(environment, modal_environment, app):
+    target = targets.deployment_target(environment)
+    assert target["workspace"] == "transilience"
+    assert target["modal_environment"] == modal_environment
+    assert target["app"] == app
+    assert target["proxy_key_name"] == "DENALI_MODAL_API_PROXY_KEY"
+    assert target["deployment_token_id_name"] == "MODAL_TOKEN_ID"
+    with pytest.raises(ValueError, match="unreviewed"):
+        targets.deployment_target(environment, "transilience-dev")
 
 
 @pytest.mark.parametrize("environment,workspace", [
@@ -90,7 +85,7 @@ def test_service_user_token_ownership_and_timeout_fail_closed_without_profile_or
 
     with pytest.raises(ValueError, match="authenticated Modal workspace") as error:
         targets.verify_authenticated_workspace(
-            "transilience-dev", values={"GITHUB_ACTIONS": "true"}, run=run,
+            "transilience", values={"GITHUB_ACTIONS": "true"}, run=run,
         )
     assert calls[0][0] == ["modal", "token", "info"]
     assert "as-sensitive-test" not in str(error.value)

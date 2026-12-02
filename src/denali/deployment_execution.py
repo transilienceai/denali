@@ -1,8 +1,7 @@
-"""Deployment-local fences for a strictly nonoverlapping Modal workspace cutover.
+"""Deployment-local execution fences in Denali's Transilience workspace.
 
-This configuration cannot revoke an already-running container's earlier mode.
-The release operator must drain and stop the old graph before activating its
-replacement. PostgreSQL job IDs, claims and checkpoints remain authoritative.
+Modes apply to one deployed graph and cannot revoke an already-running
+container's earlier mode. PostgreSQL job claims and checkpoints remain authoritative.
 """
 
 from __future__ import annotations
@@ -63,7 +62,7 @@ class DeploymentExecution:
         if mode not in {"active", "draining", "standby", "canary"}:
             raise ValueError("deployment execution mode is invalid")
         workspace = values.get("DENALI_DEPLOYMENT_WORKSPACE", "transilience")
-        if workspace not in {"transilience", "transilience-dev"}:
+        if workspace != "transilience":
             raise ValueError("deployment workspace is invalid")
         actual_environment = values.get("MODAL_ENVIRONMENT", "")
         if actual_environment and actual_environment not in {"denali-prod", "denali-dev"}:
@@ -85,18 +84,13 @@ class DeploymentExecution:
         if revision != "unknown" and re.fullmatch(r"[0-9a-f]{40}", revision) is None:
             raise ValueError("deployment revision is invalid")
         fingerprint = values.get("DENALI_DEPLOYMENT_DATABASE_FINGERPRINT", "")
-        if (fingerprint or workspace == "transilience-dev") and re.fullmatch(
+        if fingerprint and re.fullmatch(
             r"[0-9a-f]{64}", fingerprint
         ) is None:
             raise ValueError("deployment database fingerprint is missing or invalid")
         prepare_schema = values.get("DENALI_DEPLOYMENT_PREPARE_SOURCE_SCHEMA", "false")
-        if prepare_schema not in {"true", "false"}:
-            raise ValueError("deployment source schema selector is invalid")
-        if prepare_schema == "true" and not (
-            workspace == "transilience" and environment == "denali-dev"
-            and app == "denali-dev" and mode == "standby" and fingerprint
-        ):
-            raise ValueError("source schema preparation requires pinned legacy development standby")
+        if prepare_schema != "false":
+            raise ValueError("one-off source schema preparation is retired")
         return cls(
             workspace, environment, app, mode, revision, fingerprint, prepare_schema == "true",
         )
@@ -138,7 +132,7 @@ class DeploymentExecution:
             raise DeploymentExecutionDeferred("deployment execution is deferred")
 
     def verify_database(self, values: Mapping[str, str], *, required: bool = False) -> None:
-        if self.workspace != "transilience-dev" and not required:
+        if not required and not self.database_fingerprint:
             return
         from denali.deployment_readiness import database_identity_from_environment
 
@@ -154,25 +148,15 @@ class DeploymentExecution:
             ) from None
 
     def require_schema_preparation(self, values: Mapping[str, str]) -> None:
-        """Allow only an explicitly pinned, nonexecuting legacy development upgrade."""
-        if self.is_active:
-            self.verify_database(values)
-            return
-        if not (
-            self.prepare_source_schema and self.mode == "standby"
-            and self.workspace == "transilience" and self.environment == "denali-dev"
-        ):
+        """Require an active graph and the same logical runtime/migration database."""
+        if not self.is_active:
             raise DeploymentExecutionDeferred("deployment schema mutation is deferred")
-        self.verify_database(values, required=True)
+        self.verify_database(values)
         from psycopg.conninfo import conninfo_to_dict
 
-        from denali.deployment_readiness import database_identity_from_environment
-
         try:
-            if database_identity_from_environment(values)["clerk_environment"] != "development":
-                raise ValueError
             runtime = conninfo_to_dict(values["DENALI_DSN"])
-            migration = conninfo_to_dict(values["DENALI_MIGRATION_DSN"])
+            migration = conninfo_to_dict(values.get("DENALI_MIGRATION_DSN") or values["DENALI_DSN"])
 
             def binding(config):
                 host = config.get("host", "").lower()
@@ -183,7 +167,10 @@ class DeploymentExecution:
                 database = config.get("dbname", "")
                 if not database:
                     raise ValueError
-                return endpoint + "." + suffix, database, str(config.get("port", "5432"))
+                port = int(config.get("port", "5432"))
+                if not 1 <= port <= 65535:
+                    raise ValueError
+                return endpoint + "." + suffix, database, port
 
             if binding(runtime) != binding(migration):
                 raise ValueError
