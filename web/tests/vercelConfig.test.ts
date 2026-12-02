@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { getTransformedRoutes } from "@vercel/routing-utils";
 
 import { apiIngressRewrite } from "../deployment/api-ingress.mjs";
 import { config } from "../vercel.mjs";
 
 test("Vercel routing preserves API and platform-owned routes before the SPA fallback", () => {
-  const api = config.rewrites?.[0];
+  const api = config.routes?.[1];
   assert.ok(api && "src" in api);
   for (const path of [
     "/api/v1/context",
@@ -30,12 +31,13 @@ test("Vercel routing preserves API and platform-owned routes before the SPA fall
   for (const path of ["/_vercel/insights/script.js", "/assets/index.js", "/connections", "/api-other/v1/context"]) {
     assert.equal(new RegExp(api.src).test(path), false, path);
   }
-  assert.equal(config.rewrites?.[1]?.source, "/:path((?!_vercel/).*)");
-  assert.equal(config.rewrites?.[1]?.destination, "/index.html");
-  assert.equal(
-    config.rewrites?.some((rewrite) => rewrite.source === "/:path*"),
-    false,
-  );
+  assert.deepEqual(config.routes?.[2], { handle: "filesystem" });
+  const fallback = config.routes?.[3];
+  assert.ok(fallback && "src" in fallback);
+  assert.equal(fallback.dest, "/index.html");
+  assert.equal(new RegExp(fallback.src).test("/_vercel/insights/script.js"), false);
+  assert.equal(new RegExp(fallback.src).test("/connections"), true);
+  assert.equal(new RegExp(fallback.src).test("/"), true);
 });
 
 const production = "https://transilience-denali-prod--denali-production-api.modal.run";
@@ -60,6 +62,21 @@ test("compiled transport overwrites client Modal headers without replacing appli
   assert.equal(JSON.stringify(config).includes('"response.headers"'), false);
   assert.equal(JSON.stringify(config).toLowerCase().includes('"authorization"'), false);
   assert.equal(config.functions, undefined);
+});
+
+test("Vercel's routing compiler accepts the complete config without mixed routing formats", () => {
+  assert.equal(config.rewrites, undefined);
+  assert.equal(config.redirects, undefined);
+  assert.equal(config.headers, undefined);
+  const compiled = getTransformedRoutes(config);
+  assert.equal(compiled.error, null);
+  assert.ok(compiled.routes);
+  assert.deepEqual(compiled.routes[0], {
+    src: "^/api(?:/.*)?$",
+    headers: { "Cache-Control": "private, no-store" },
+    continue: true,
+  });
+  assert.deepEqual(compiled.routes[2], { handle: "filesystem" });
 });
 
 test("production and development ingress reject mismatched or unreviewed target origins", () => {
@@ -101,7 +118,7 @@ test("configuration compilation retains runtime references even with credentials
   assert.equal(result.stdout.includes(secretSentinel), false);
   assert.ok(result.stdout.includes("$DENALI_MODAL_API_PROXY_KEY"));
   assert.ok(result.stdout.includes("$DENALI_MODAL_API_PROXY_SECRET"));
-  assert.ok(compiled.rewrites.every((route: { transforms?: { type: string }[] }) =>
+  assert.ok(compiled.routes.every((route: { transforms?: { type: string }[] }) =>
     route.transforms?.every((transform) => transform.type === "request.headers") ?? true));
 });
 
@@ -112,7 +129,7 @@ test("frontend and response configuration expose no proxy credential", () => {
     assert.equal(vite.includes(name), false);
     assert.equal(client.includes(name), false);
   }
-  const headers = JSON.stringify(config.headers);
+  const headers = JSON.stringify(config.routes?.flatMap((route) => "headers" in route ? [route.headers] : []));
   assert.equal(headers.includes("Modal-Key"), false);
   assert.equal(headers.includes("Modal-Secret"), false);
   assert.ok(headers.includes("private, no-store"));
