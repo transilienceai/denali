@@ -243,8 +243,10 @@ protocol to the decision plus recovery budget; unresolved state can still
 require manual recovery rather than a false promise of restoration by a timer.
 
 1. Fence the source in draining mode (or retain an originally cold development
-   standby), wait for its durable blockers and all observed Function inputs and
-   backlog to reach zero, and take a quiescent preservation snapshot.
+   standby), wait for all observed Function inputs and backlog to reach zero,
+   reconcile the exact expired-runtime manifest described below if present,
+   then require no remaining durable blockers and take a quiescent preservation
+   snapshot. No expiry is attempted for an empty manifest or a cold standby.
 2. Stop the source App. Independently inspect every matching historical App:
    lifecycle must be stopped, containers absent, and every Function's running
    input/backlog count zero. Empty job samples or mode flags alone cannot prove
@@ -330,11 +332,43 @@ destination regressions are reported separately: a pre-existing failure is not
 silently repaired or called healthy. These stateless reads do not establish full
 provider validation, collection completeness or new onboarding acceptance.
 
-Expired running leases still block a drain. Queued GitHub quota continuations
-may retain their original availability, attempts and checkpoint. Queued
-non-GitHub jobs or approved/uncertain resource writes require their normal owner
-resolution; migration never clears leases, replays jobs, changes timestamps or
-invents completion.
+The only job-state maintenance is a bounded, server-derived manifest of at most
+20 **running AWS AgentCore runtime** jobs whose leases expired at least another
+2,700 seconds ago (the worker hard timeout plus grace). The read-only preflight
+records exact job/tenant/connection IDs, claim generation, lease timestamp and a
+database-native digest of every field except the four permitted terminal fields.
+Overflow fails closed; no customer IDs are embedded in code. This is private
+operator authority, not tenant membership impersonation or a browser API.
+
+After source draining and zero running/backlogged inputs are independently
+proven, the controller invokes one SDK-only source function pinned to the exact
+workspace, environment, App, reviewed SHA and database fingerprint. Under a
+bounded transaction and dedicated advisory lock it rechecks the exact tenant/
+connection relationship, AWS kind, expired running claim and preserved-row hash.
+Only `state=failed`, `completed_at`, `lease_expires_at=NULL` and the fixed existing
+lease-expired summary may change. Results, checkpoints, cursor data, counters,
+call IDs, original timestamps, connection settings and evidence remain intact.
+The lock serializes maintenance callers; it cannot replace producer fencing or
+the all-Function zero-input proof.
+
+The original preflight and the final frozen job fingerprints intentionally
+differ by that explicit terminal maintenance. The manifest and reconciliation
+receipt are retained beside both observations; the complete frozen baseline is
+taken **after** maintenance. All subsequent standby/canary comparisons still
+require exact full-row fingerprints, including original retained timestamps.
+
+Every write attempt is followed by read-only exact-row reconciliation. Lost
+acknowledgement never causes another expiry write. After a bounded wait, both
+zero execution/backlog and exact rows must be confirmed before continuing or
+recovering. An unchanged claim permits safe rollback without retry; conflicting
+rows, unavailable metadata or unresolved execution keep the source draining and
+the publication fence retained for operator review. This maintenance never
+creates, retries, dispatches or claims a job and never invents successful work.
+
+All other expired running jobs still block draining. Queued GitHub quota
+continuations retain their availability, attempts and checkpoints. Queued
+non-GitHub jobs and approved/uncertain resource writes require normal owner
+resolution. Readiness snapshots and the canary remain strictly read-only.
 
 ## Recovery and normal releases
 

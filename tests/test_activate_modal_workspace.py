@@ -130,6 +130,8 @@ class FakeOperations:
         self.evidence_mutation = False
         self.settle = True
         self.input_zero = True
+        self.expired_items = []
+        self.expiry_state = "expired"
 
     def freeze_policy(self):
         self.calls.append("freeze-publication")
@@ -207,7 +209,25 @@ class FakeOperations:
         return self.settle
 
     def inputs_zero(self, workspace, **kwargs):
+        self.calls.append(("inputs-zero", workspace))
         return self.input_zero, {}
+
+    def expired_runtime_manifest(self, fingerprint):
+        self.calls.append("expired-manifest-read")
+        target = module.deployment_target(self.s.environment, self.s.source)
+        return {"version": 1, "source": {
+            "workspace": self.s.source, "environment": target["modal_environment"],
+            "app": target["app"], "revision": SHA, "database_fingerprint": fingerprint,
+        }, "items": copy.deepcopy(self.expired_items)}
+
+    def expire_runtime_jobs(self, manifest):
+        self.calls.append("expire-runtime-jobs")
+        assert self.modes[self.s.source] == "draining"
+
+    def reconcile_runtime_jobs(self, manifest):
+        self.calls.append("reconcile-runtime-jobs")
+        return {"version": 1, "source": manifest["source"], "state": self.expiry_state,
+                "ids": [row["id"] for row in manifest["items"]]}
 
     def stop(self, workspace):
         self.calls.append(("stop", workspace))
@@ -259,6 +279,147 @@ def transaction(**kwargs):
         s, operations, clock=clock, wall_clock=lambda: 1000 + clock(), pause=clock.sleep
     )
     return handoff, operations, clock
+
+
+def test_empty_expiry_manifest_never_invokes_a_mutation_or_reconciliation():
+    h, o, _ = transaction()
+    h.run()
+    assert "expired-manifest-read" in o.calls
+    assert "expire-runtime-jobs" not in o.calls
+    assert "reconcile-runtime-jobs" not in o.calls
+
+
+def test_runtime_expiry_only_follows_draining_and_zero_inputs_before_frozen_baseline():
+    h, o, _ = transaction()
+    o.expired_items = [{"id": RUN}]
+    h.run()
+    expiry = o.calls.index("expire-runtime-jobs")
+    assert o.calls.index(("deploy", h.settings.source, "draining")) < expiry
+    assert o.calls.index(("inputs-zero", h.settings.source)) < expiry
+    assert expiry < o.calls.index("reconcile-runtime-jobs")
+    assert expiry < o.calls.index(("snapshot", h.settings.source, True))
+    assert o.calls.count("expire-runtime-jobs") == 1
+
+
+def test_cold_standby_with_expired_jobs_is_rejected_before_any_drain():
+    h, o, _ = transaction(source_mode="standby")
+    o.expired_items = [{"id": RUN}]
+    with pytest.raises(module.HandoffFailure, match="active original owner"):
+        h.run()
+    assert "expire-runtime-jobs" not in o.calls
+    assert not any(call[0] == "deploy" for call in o.calls if isinstance(call, tuple))
+
+
+def test_ambiguous_expiry_write_is_not_repeated_and_can_continue_after_readback():
+    h, o, clock = transaction()
+    o.expired_items = [{"id": RUN}]
+
+    def ambiguous(_manifest):
+        o.calls.append("expire-runtime-jobs")
+        raise module.UnconfirmedOperation("acknowledgement was lost")
+
+    o.expire_runtime_jobs = ambiguous
+    h.run()
+    assert o.calls.count("expire-runtime-jobs") == 1
+    assert o.calls.count("reconcile-runtime-jobs") == 1
+    assert clock() >= 25
+    assert h.expiry_pending is False and h.expiry_settled is True
+
+
+def test_non_applied_expiry_aborts_without_retry_or_target_activation():
+    h, o, _ = transaction()
+    o.expired_items = [{"id": RUN}]
+    o.expiry_state = "unchanged"
+    with pytest.raises(module.HandoffFailure, match="no write retry"):
+        h.run()
+    assert o.calls.count("expire-runtime-jobs") == 1
+    assert ("deploy", h.settings.destination, "active") not in o.calls
+    assert ("deploy", h.settings.source, "active") in o.calls
+
+
+@pytest.mark.parametrize("during_recovery", [False, True])
+def test_conflicting_expiry_never_reactivates_source_or_releases_publication_fence(during_recovery):
+    h, o, _ = transaction()
+    o.expired_items = [{"id": RUN}]
+    o.expiry_state = "conflict"
+    original = o.reconcile_runtime_jobs
+    reads = 0
+
+    def reconcile(manifest):
+        nonlocal reads
+        reads += 1
+        if during_recovery and reads == 1:
+            raise module.UnconfirmedOperation("initial read unavailable")
+        return original(manifest)
+
+    o.reconcile_runtime_jobs = reconcile
+    with pytest.raises(module.HandoffFailure, match="recovery unconfirmed"):
+        h.run()
+    assert h.expiry_pending is True
+    assert o.calls.count("expire-runtime-jobs") == 1
+    assert ("deploy", h.settings.source, "active") not in o.calls
+    assert ("checkpoint", "source_policy_retained_for_operator") in o.calls
+
+
+def test_unresolved_expiry_execution_prevents_source_reactivation_and_retains_fence():
+    h, o, _ = transaction()
+    o.expired_items = [{"id": RUN}]
+
+    def still_running(_manifest):
+        o.calls.append("expire-runtime-jobs")
+        o.input_zero = False
+        raise module.UnconfirmedOperation("queued call may still execute")
+
+    o.expire_runtime_jobs = still_running
+    with pytest.raises(module.HandoffFailure, match="recovery unconfirmed"):
+        h.run()
+    assert o.calls.count("expire-runtime-jobs") == 1
+    assert "reconcile-runtime-jobs" not in o.calls
+    assert ("deploy", h.settings.source, "active") not in o.calls
+    assert o.modes[h.settings.source] == "draining"
+    assert ("checkpoint", "source_policy_retained_for_operator") in o.calls
+
+
+def test_reconciliation_failure_prevents_reactivation_without_repeating_write():
+    h, o, _ = transaction()
+    o.expired_items = [{"id": RUN}]
+
+    def unavailable(_manifest):
+        o.calls.append("reconcile-runtime-jobs")
+        raise module.UnconfirmedOperation("read unavailable")
+
+    o.reconcile_runtime_jobs = unavailable
+    with pytest.raises(module.HandoffFailure, match="recovery unconfirmed"):
+        h.run()
+    assert o.calls.count("expire-runtime-jobs") == 1
+    assert ("deploy", h.settings.source, "active") not in o.calls
+
+
+def test_private_maintenance_transport_has_fixed_source_functions_and_validates_receipts():
+    o = module.Operations(settings(), values={
+        "DENALI_MIGRATION_VERCEL_TOKEN": "synthetic",
+        "DENALI_MIGRATION_VERCEL_PROJECT_ID": "prj_synthetic",
+        "DENALI_MIGRATION_VERCEL_TEAM_ID": "team_synthetic",
+    })
+    expected_pin = o.runtime_maintenance_pin(FP)
+    calls = []
+    result = {"version": 1, "source": expected_pin, "items": []}
+
+    def call(workspace, arguments, **kwargs):
+        calls.append((workspace, arguments, kwargs))
+        return copy.deepcopy(result)
+
+    o.access.call = call
+    assert o.expired_runtime_manifest(FP) == result
+    assert calls[0][0] == o.settings.source
+    assert calls[0][1][3] == "migration_expired_runtime_manifest"
+    assert json.loads(calls[0][1][4]) == expected_pin
+    assert calls[0][2] == {"python": True}
+    with pytest.raises(module.HandoffFailure, match="unsupported private"):
+        o.runtime_maintenance_call("arbitrary", expected_pin)
+    result["source"]["workspace"] = o.settings.destination
+    with pytest.raises(module.HandoffFailure, match="manifest is invalid"):
+        o.expired_runtime_manifest(FP)
 
 
 def test_success_preserves_checkpoint_and_activates_only_after_receipt_and_old_stop():
