@@ -1,4 +1,4 @@
-"""Read-only migration evidence and rejection contracts, with disposable PostgreSQL."""
+"""Source operational preservation evidence, with disposable PostgreSQL."""
 
 from __future__ import annotations
 
@@ -103,7 +103,9 @@ def test_comparison_detects_each_stable_identity_and_data_change(key):
 def test_comparison_accepts_different_runtime_and_snapshot_time_only():
     before = {key: "synthetic" for key in readiness.INVARIANT_KEYS}
     before.update(sampled_at="before", deployment={"workspace": "transilience"})
-    after = {**before, "sampled_at": "after", "deployment": {"workspace": "transilience-dev"}}
+    after = {**before, "sampled_at": "after", "deployment": {
+        "workspace": "transilience", "revision": "b" * 40,
+    }}
     assert readiness.compare_snapshots(before, after) == []
 
 
@@ -112,12 +114,12 @@ def test_empty_or_incomplete_snapshot_cannot_prove_data_parity():
 
 
 @pytest.mark.parametrize("pin", ["", "0" * 64])
-def test_destination_database_requires_source_proof_before_connect(monkeypatch, pin):
+def test_canceled_destination_snapshot_is_rejected_before_connect(monkeypatch, pin):
     monkeypatch.setattr(readiness.psycopg, "connect", lambda *a, **k: pytest.fail("network"))
     candidate = values("postgresql://user@host/denali-dev")
     candidate.update(DENALI_DEPLOYMENT_WORKSPACE="transilience-dev",
                      DENALI_DEPLOYMENT_DATABASE_FINGERPRINT=pin)
-    with pytest.raises(readiness.ReadinessFailure, match="differs from the approved source"):
+    with pytest.raises(readiness.ReadinessFailure, match="workspace is unavailable"):
         readiness.snapshot_from_environment(candidate)
 
 
@@ -226,3 +228,31 @@ def test_fingerprint_uses_database_identity_without_password(database):
         readiness.snapshot_from_environment(other_verifier),
     ) == ["clerk_verifier_sha256"]
     assert conninfo_to_dict(database)["dbname"].startswith("denali_migration_")
+
+
+@pytest.mark.parametrize("field,value", [
+    ("host", "different.example"), ("port", "6432"),
+    ("dbname", "different_database"), ("user", "different_role"),
+])
+def test_database_identity_pins_host_port_database_and_role_without_connecting(
+    monkeypatch, field, value,
+):
+    from psycopg.conninfo import conninfo_to_dict
+
+    monkeypatch.setattr(psycopg, "connect", lambda *a, **k: pytest.fail("network"))
+    original = values("postgresql://reader:private@host.example/database")
+    config = conninfo_to_dict(original["DENALI_DSN"])
+    config[field] = value
+    changed = {**original, "DENALI_DSN": make_conninfo(**config)}
+    assert readiness.database_identity_from_environment(original)["database_fingerprint"] != (
+        readiness.database_identity_from_environment(changed)["database_fingerprint"]
+    )
+
+
+
+def test_source_operational_snapshot_rejects_mismatched_database_pin_before_connect(monkeypatch):
+    monkeypatch.setattr(readiness.psycopg, "connect", lambda *a, **k: pytest.fail("network"))
+    candidate = values("postgresql://reader:private@host/database")
+    candidate["DENALI_DEPLOYMENT_DATABASE_FINGERPRINT"] = "0" * 64
+    with pytest.raises(readiness.ReadinessFailure, match="differs from the approved source"):
+        readiness.snapshot_from_environment(candidate)

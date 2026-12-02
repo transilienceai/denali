@@ -1,5 +1,5 @@
 name: Deploy Modal production
-run-name: Deploy Denali production ${{ inputs.workspace || 'current' }} ${{ inputs.execution_mode || 'active' }} ${{ inputs.migration_run_id || github.sha }}
+run-name: Deploy Denali production ${{ github.sha }}
 
 on:
   push:
@@ -10,31 +10,6 @@ on:
         description: Full commit SHA already merged to main
         required: true
         type: string
-      workspace:
-        description: Reviewed Modal workspace, or the approved current workspace
-        required: true
-        type: choice
-        default: current
-        options: [current, transilience, transilience-dev]
-      execution_mode:
-        description: Active owner, drained source, or read-only standby destination
-        required: true
-        type: choice
-        default: active
-        options: [active, draining, standby, canary]
-      migration_run_id:
-        description: Optional correlation ID for the guarded migration coordinator
-        required: false
-        type: string
-      database_fingerprint:
-        description: Required destination pin from the source readiness snapshot
-        required: false
-        type: string
-      prepare_source_schema:
-        description: Unsupported in production, always leave false
-        required: false
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -101,22 +76,15 @@ jobs:
       name: production
       url: https://denali.transilience.cloud
     env:
-      DENALI_ACTIVE_MODAL_WORKSPACE: ${{ vars.DENALI_ACTIVE_MODAL_WORKSPACE || 'transilience' }}
-      DENALI_DEPLOYMENT_WORKSPACE: ${{ github.event_name == 'workflow_dispatch' && inputs.workspace != 'current' && inputs.workspace || vars.DENALI_ACTIVE_MODAL_WORKSPACE || 'transilience' }}
-      DENALI_DEPLOYMENT_EXECUTION_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.execution_mode || 'active' }}
-      DENALI_DEPLOYMENT_DATABASE_FINGERPRINT: ${{ inputs.database_fingerprint || vars.DENALI_ACTIVE_DATABASE_FINGERPRINT || '' }}
-      DENALI_DEPLOYMENT_PREPARE_SOURCE_SCHEMA: ${{ inputs.prepare_source_schema && 'true' || 'false' }}
-      # The guarded helper selects the exact workspace pair. Missing destination
-      # credentials fail closed, with no legacy credential fallback.
+      # Workspace migration was cancelled; normal releases have one fixed owner.
+      DENALI_DEPLOYMENT_WORKSPACE: transilience
+      DENALI_DEPLOYMENT_EXECUTION_MODE: 'active'
+      DENALI_DEPLOYMENT_DATABASE_FINGERPRINT: ${{ vars.DENALI_ACTIVE_DATABASE_FINGERPRINT || '' }}
       MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
       MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
-      DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_ID: ${{ secrets.DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_ID }}
-      DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_SECRET: ${{ secrets.DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_SECRET }}
       # Dedicated web-function transport credentials, separate from deployment tokens.
       DENALI_MODAL_API_PROXY_KEY: ${{ secrets.DENALI_MODAL_API_PROXY_KEY }}
       DENALI_MODAL_API_PROXY_SECRET: ${{ secrets.DENALI_MODAL_API_PROXY_SECRET }}
-      DENALI_TRANSILIENCE_DEV_API_PROXY_KEY: ${{ secrets.DENALI_TRANSILIENCE_DEV_API_PROXY_KEY }}
-      DENALI_TRANSILIENCE_DEV_API_PROXY_SECRET: ${{ secrets.DENALI_TRANSILIENCE_DEV_API_PROXY_SECRET }}
       # Public, reviewed pilot config. Empty values keep the bridge disabled.
       DENALI_MODAL_SHARED_CONNECTIONS_ORIGIN: ${{ vars.DENALI_MODAL_SHARED_CONNECTIONS_ORIGIN }}
       DENALI_PLATFORM_ALLOWED_CLERK_ORG_IDS: ${{ vars.DENALI_PLATFORM_ALLOWED_CLERK_ORG_IDS }}

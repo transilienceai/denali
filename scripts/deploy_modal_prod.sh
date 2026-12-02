@@ -6,22 +6,11 @@ confirmed_production=false
 while [[ "$#" -gt 0 ]]; do
   case "$1" in
     --confirm-production) confirmed_production=true ;;
-    --prepare-source-schema) export DENALI_DEPLOYMENT_PREPARE_SOURCE_SCHEMA=true ;;
-    --workspace|--execution-mode|--database-fingerprint)
-      if [[ "$#" -lt 2 ]]; then echo "Missing deployment selector value." >&2; exit 2; fi
-      if [[ "$1" == "--workspace" ]]; then
-        export DENALI_DEPLOYMENT_WORKSPACE="$2"
-      elif [[ "$1" == "--execution-mode" ]]; then
-        export DENALI_DEPLOYMENT_EXECUTION_MODE="$2"
-      else
-        export DENALI_DEPLOYMENT_DATABASE_FINGERPRINT="$2"
-      fi
-      shift
-      ;;
     *) echo "Unrecognized production deployment argument." >&2; exit 2 ;;
   esac
   shift
 done
+
 if [[ "${confirmed_production}" != "true" ]]; then
   echo "Refusing production deployment without --confirm-production." >&2
   echo "Normal releases use the protected Deploy Modal production GitHub Actions workflow." >&2
@@ -59,39 +48,27 @@ cd "${repository_root}"
 export PYTHONPATH="${repository_root}/src${PYTHONPATH:+:${PYTHONPATH}}"
 
 export DENALI_DEPLOYMENT_WORKSPACE="${DENALI_DEPLOYMENT_WORKSPACE-transilience}"
-export DENALI_DEPLOYMENT_DATABASE_FINGERPRINT="${DENALI_DEPLOYMENT_DATABASE_FINGERPRINT:-${DENALI_ACTIVE_DATABASE_FINGERPRINT:-}}"
-if [[ "${DENALI_DEPLOYMENT_WORKSPACE}" == "transilience-dev" \
-  && -z "${DENALI_DEPLOYMENT_EXECUTION_MODE+x}" ]]; then
-  echo "A destination workspace deployment requires an explicit execution mode." >&2
+if [[ "${DENALI_DEPLOYMENT_WORKSPACE}" != "transilience" ]]; then
+  echo "Workspace migration was cancelled; only transilience may deploy Denali." >&2
   exit 2
 fi
+export DENALI_DEPLOYMENT_DATABASE_FINGERPRINT="${DENALI_DEPLOYMENT_DATABASE_FINGERPRINT:-${DENALI_ACTIVE_DATABASE_FINGERPRINT:-}}"
 export DENALI_DEPLOYMENT_EXECUTION_MODE="${DENALI_DEPLOYMENT_EXECUTION_MODE-active}"
 case "${DENALI_DEPLOYMENT_EXECUTION_MODE}" in
-  active|draining|standby|canary) ;;
+  active) ;;
   *) echo "Refusing unreviewed deployment execution mode." >&2; exit 2 ;;
 esac
+if [[ "${DENALI_DEPLOYMENT_PREPARE_SOURCE_SCHEMA-false}" != "false" ]]; then
+  echo "Migration-only schema preparation was retired." >&2
+  exit 2
+fi
+export DENALI_DEPLOYMENT_PREPARE_SOURCE_SCHEMA=false
+if [[ ! "${DENALI_DEPLOYMENT_DATABASE_FINGERPRINT:-}" =~ ^[0-9a-f]{64}$ ]]; then
+  echo "Deployment requires the protected source database fingerprint." >&2
+  exit 2
+fi
 deployment_tag="$(python3 scripts/modal_deployment_tags.py \
   --mode "${DENALI_DEPLOYMENT_EXECUTION_MODE}" --revision "${head_sha}")"
-export DENALI_DEPLOYMENT_PREPARE_SOURCE_SCHEMA="${DENALI_DEPLOYMENT_PREPARE_SOURCE_SCHEMA-false}"
-if [[ "${DENALI_DEPLOYMENT_PREPARE_SOURCE_SCHEMA}" != "false" ]]; then
-  echo "Source schema preparation is restricted to development standby." >&2
-  exit 2
-fi
-if [[ "${DENALI_DEPLOYMENT_WORKSPACE}" == "transilience" \
-  && "${DENALI_DEPLOYMENT_EXECUTION_MODE}" != "active" ]]; then
-  echo "Production source draining or standby requires the future reviewed cutover gate." >&2
-  exit 2
-fi
-if [[ "${DENALI_DEPLOYMENT_WORKSPACE}" == "transilience-dev" \
-  && ! "${DENALI_DEPLOYMENT_DATABASE_FINGERPRINT:-}" =~ ^[0-9a-f]{64}$ ]]; then
-  echo "Destination deployment requires a reviewed database fingerprint." >&2
-  exit 2
-fi
-if [[ -n "${DENALI_DEPLOYMENT_DATABASE_FINGERPRINT:-}" \
-  && ! "${DENALI_DEPLOYMENT_DATABASE_FINGERPRINT}" =~ ^[0-9a-f]{64}$ ]]; then
-  echo "Deployment database fingerprint is invalid." >&2
-  exit 2
-fi
 target_configuration="$(python3 scripts/modal_deployment_targets.py --environment production \
   --workspace "${DENALI_DEPLOYMENT_WORKSPACE}")"
 IFS=$'\t' read -r target_modal_origin target_web_origin prod_modal_environment \
@@ -153,17 +130,6 @@ python3 scripts/verify_modal_ingress.py --environment production \
 python3 scripts/prove_modal_deployment_owner.py --environment production \
   --workspace "${DENALI_DEPLOYMENT_WORKSPACE}" \
   --execution-mode "${DENALI_DEPLOYMENT_EXECUTION_MODE}"
-if [[ "${DENALI_DEPLOYMENT_WORKSPACE}" == "transilience-dev" ]]; then
-  if [[ "${GITHUB_ACTIONS:-}" == "true" \
-    || -n "${DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_ID:-}" \
-    || -n "${DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_SECRET:-}" ]]; then
-    export MODAL_TOKEN_ID="${DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_ID:-}"
-    export MODAL_TOKEN_SECRET="${DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_SECRET:-}"
-  else
-    # An ambient legacy token must not override the explicit destination profile.
-    unset MODAL_TOKEN_ID MODAL_TOKEN_SECRET
-  fi
-fi
 if [[ "${GITHUB_ACTIONS:-}" == "true" \
   && ( -z "${MODAL_TOKEN_ID:-}" || -z "${MODAL_TOKEN_SECRET:-}" ) ]]; then
   echo "Selected workspace deployment credentials are missing." >&2

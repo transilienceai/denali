@@ -25,10 +25,7 @@ VALUES = {
     "DENALI_MODAL_API_PROXY_KEY": "wk-synthetic-ingress-test",
     "DENALI_MODAL_API_PROXY_SECRET": "ws-synthetic-ingress-test",
 }
-NEW_VALUES = {
-    "DENALI_TRANSILIENCE_DEV_API_PROXY_KEY": "wk-synthetic-destination-test",
-    "DENALI_TRANSILIENCE_DEV_API_PROXY_SECRET": "ws-synthetic-destination-test",
-}
+
 SHA = "a" * 40
 
 
@@ -378,60 +375,43 @@ def test_modal_asgi_ingress_requires_transport_authentication():
 
 
 @pytest.mark.parametrize("deployment", ["production", "development"])
-def test_protected_workflows_separate_deployment_and_web_transport_credentials(deployment):
+def test_protected_workflows_preserve_only_source_transport_credentials(deployment):
     workflow = yaml.safe_load(
-        (ROOT / ".github" / "workflows" / f"deploy-modal-{deployment}.yml").read_text(),
+        (ROOT / ".github/workflows" / f"deploy-modal-{deployment}.yml").read_text(),
     )
     environment = workflow["jobs"]["deploy"]["env"]
-    for name in ("DENALI_MODAL_API_PROXY_KEY", "DENALI_MODAL_API_PROXY_SECRET"):
+    for name in ("DENALI_MODAL_API_PROXY_KEY", "DENALI_MODAL_API_PROXY_SECRET",
+                 "MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"):
         assert environment[name] == "${{ secrets." + name + " }}"
-    for name in NEW_VALUES:
-        assert environment[name] == "${{ secrets." + name + " }}"
-    assert environment["MODAL_TOKEN_ID"] == "${{ secrets.MODAL_TOKEN_ID }}"
-    assert environment["MODAL_TOKEN_SECRET"] == "${{ secrets.MODAL_TOKEN_SECRET }}"
-    for name in (
-        "DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_ID", "DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_SECRET",
-    ):
-        assert environment[name] == "${{ secrets." + name + " }}"
-    dispatch = workflow.get("on", workflow.get(True))["workflow_dispatch"]["inputs"]
-    assert dispatch["workspace"]["default"] == "current"
-    assert dispatch["execution_mode"]["default"] == "active"
-    assert "vars.DENALI_ACTIVE_MODAL_WORKSPACE || 'transilience'" in environment[
-        "DENALI_DEPLOYMENT_WORKSPACE"
-    ]
-    assert "DENALI_DEPLOYMENT_WORKSPACE" not in workflow["env"]
-    assert dispatch["migration_run_id"]["type"] == "string"
-    assert dispatch["database_fingerprint"]["type"] == "string"
-    assert dispatch["prepare_source_schema"]["type"] == "boolean"
-    assert dispatch["prepare_source_schema"]["default"] is False
-    assert "inputs.database_fingerprint" in environment["DENALI_DEPLOYMENT_DATABASE_FINGERPRINT"]
-    assert "inputs.migration_run_id" in workflow["run-name"]
+    assert not any("TRANSILIENCE_DEV" in name or "MIGRATION" in name for name in environment)
+    assert environment["DENALI_DEPLOYMENT_WORKSPACE"] == "transilience"
 
 
 @pytest.mark.parametrize("development", [False, True])
 @pytest.mark.parametrize("execution_mode", ["standby", "draining"])
-def test_staging_checks_direct_destination_and_never_claim_public_traffic_acceptance(
+def test_fenced_source_checks_never_claim_public_traffic_acceptance(
     development, execution_mode,
 ):
     results, calls = run_check(
-        development=development, workspace="transilience-dev", execution_mode=execution_mode,
-        values={**VALUES, **NEW_VALUES},
+        development=development, workspace="transilience",
+        execution_mode=execution_mode, values=VALUES,
     )
     expected_target = ingress.deployment_target(
-        "development" if development else "production", "transilience-dev",
+        "development" if development else "production", "transilience",
     )
     assert all(call[0] == expected_target["modal_origin"] for call in calls)
     assert len(calls) == (4 if development else 3)
     assert calls[1][2] == {
-        "Modal-Key": NEW_VALUES["DENALI_TRANSILIENCE_DEV_API_PROXY_KEY"],
-        "Modal-Secret": NEW_VALUES["DENALI_TRANSILIENCE_DEV_API_PROXY_SECRET"],
+        "Modal-Key": VALUES["DENALI_MODAL_API_PROXY_KEY"],
+        "Modal-Secret": VALUES["DENALI_MODAL_API_PROXY_SECRET"],
     }
     assert "public traffic acceptance was not performed" in results[-1]
 
 
-def test_destination_credentials_cannot_fall_back_to_legacy_pair():
-    with pytest.raises(ingress.SmokeFailure, match="credentials are missing or invalid"):
-        run_check(workspace="transilience-dev", execution_mode="standby", values=VALUES)
+def test_retired_workspace_cannot_use_source_transport_credentials():
+    with pytest.raises(ingress.SmokeFailure, match="unreviewed ingress"):
+        ingress.configuration("production", *ingress.ORIGINS["production"], VALUES,
+                              workspace="transilience-dev")
 
 
 @pytest.mark.parametrize("field,value", [

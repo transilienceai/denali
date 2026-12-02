@@ -17,7 +17,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 
 MANIFEST = Path(__file__).resolve().parents[1] / "web" / "deployment" / "modal-targets.json"
-WORKSPACES = ("transilience", "transilience-dev")
+WORKSPACES = ("transilience",)
 EXECUTION_MODES = ("active", "draining", "standby", "canary")
 
 

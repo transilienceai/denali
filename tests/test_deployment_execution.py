@@ -1,4 +1,4 @@
-"""A staged Modal graph cannot become another job producer during migration."""
+"""Source deployment modes preserve API, provider and durable-worker fences."""
 
 from __future__ import annotations
 
@@ -57,6 +57,7 @@ def load_graph(monkeypatch, mode, *, publisher="false"):
     ("DENALI_DEPLOYMENT_EXECUTION_MODE", "Active"),
     ("DENALI_DEPLOYMENT_EXECUTION_MODE", ""),
     ("DENALI_DEPLOYMENT_WORKSPACE", "other-workspace"),
+    ("DENALI_DEPLOYMENT_WORKSPACE", "transilience-dev"),
     ("DENALI_DEPLOYMENT_ENVIRONMENT", "production"),
     ("DENALI_DEPLOYMENT_APP", "unreviewed-app"),
     ("DENALI_DEPLOYMENT_REVISION", "not-a-revision"),
@@ -87,7 +88,7 @@ def test_graph_identity_is_identical_on_remote_reimport(
     monkeypatch.setenv("DENALI_MODAL_APP_NAME", app)
     monkeypatch.setenv("DENALI_MODAL_SECRET_NAME", "test-core")
     monkeypatch.setenv("DENALI_MODAL_PROVIDER_SECRET_NAME", "test-provider")
-    monkeypatch.setenv("DENALI_DEPLOYMENT_WORKSPACE", "transilience-dev")
+    monkeypatch.setenv("DENALI_DEPLOYMENT_WORKSPACE", "transilience")
     monkeypatch.setenv("DENALI_DEPLOYMENT_DATABASE_FINGERPRINT", "b" * 64)
     monkeypatch.setenv("DENALI_DEPLOYMENT_REVISION", "a" * 40)
     monkeypatch.delenv("MODAL_ENVIRONMENT", raising=False)
@@ -120,7 +121,7 @@ def test_graph_identity_is_identical_on_remote_reimport(
         if callable(function) and isinstance(getattr(function, "options", None), dict):
             assert function.options["secrets"] == remote[name].options["secrets"]
     assert remote["execution"].public_identity() == {
-        "workspace": "transilience-dev", "environment": environment, "app": app,
+        "workspace": "transilience", "environment": environment, "app": app,
         "execution_mode": mode, "revision": "a" * 40,
     }
     assert ("native_connection_settings_tick" in remote) == (mode == "active")
@@ -180,78 +181,6 @@ def test_nonactive_crons_and_operator_producers_do_not_enter_repository(monkeypa
         graph["migrate_database"]()
     with pytest.raises(DeploymentExecutionDeferred):
         graph["database_status"]()
-
-
-def source_preparation_values():
-    from denali.deployment_readiness import database_identity_from_environment
-
-    values = {
-        "DENALI_DSN": "postgresql://reader:synthetic@ep-dev-pooler.ap-south-1.aws.neon.tech/denali_dev",
-        "DENALI_MIGRATION_DSN": (
-            "postgresql://owner:synthetic@ep-dev.ap-south-1.aws.neon.tech/denali_dev"
-        ),
-        "CLERK_SECRET_KEY": "sk_test_synthetic",
-        "DENALI_DEPLOYMENT_WORKSPACE": "transilience",
-        "DENALI_DEPLOYMENT_ENVIRONMENT": "denali-dev",
-        "DENALI_DEPLOYMENT_APP": "denali-dev",
-        "DENALI_DEPLOYMENT_EXECUTION_MODE": "standby",
-        "DENALI_DEPLOYMENT_PREPARE_SOURCE_SCHEMA": "true",
-    }
-    values["DENALI_DEPLOYMENT_DATABASE_FINGERPRINT"] = database_identity_from_environment(values)[
-        "database_fingerprint"
-    ]
-    return values
-
-
-def test_only_pinned_legacy_dev_standby_can_prepare_its_same_logical_database(monkeypatch):
-    import denali.store.db as database
-
-    values = source_preparation_values()
-    for key, value in values.items():
-        monkeypatch.setenv(key, value)
-    graph = load_graph(monkeypatch, "standby")
-    calls = []
-    monkeypatch.setattr(database, "migrate", calls.append)
-    graph["migrate_database"]()
-    assert calls == [values["DENALI_MIGRATION_DSN"]]
-
-
-@pytest.mark.parametrize("changed", ["migration_host", "migration_database", "clerk", "pin"])
-def test_schema_preparation_rejects_cross_database_binding_before_any_database_call(
-    monkeypatch, changed,
-):
-    import psycopg
-
-    values = source_preparation_values()
-    if changed == "migration_host":
-        values["DENALI_MIGRATION_DSN"] = values["DENALI_MIGRATION_DSN"].replace(
-            "ep-dev.", "ep-prod.",
-        )
-    elif changed == "migration_database":
-        values["DENALI_MIGRATION_DSN"] = values["DENALI_MIGRATION_DSN"].replace(
-            "denali_dev", "prod",
-        )
-    elif changed == "clerk":
-        values["CLERK_SECRET_KEY"] = "sk_live_synthetic"
-    else:
-        values["DENALI_DEPLOYMENT_DATABASE_FINGERPRINT"] = "0" * 64
-    monkeypatch.setattr(psycopg, "connect", lambda *_args, **_kwargs: pytest.fail("DB connected"))
-    with pytest.raises(DeploymentExecutionDeferred):
-        DeploymentExecution.from_environment(values).require_schema_preparation(values)
-
-
-@pytest.mark.parametrize("changed", ["workspace", "environment", "mode"])
-def test_schema_preparation_selector_is_rejected_outside_legacy_dev_standby(changed):
-    values = source_preparation_values()
-    if changed == "workspace":
-        values["DENALI_DEPLOYMENT_WORKSPACE"] = "transilience-dev"
-    elif changed == "environment":
-        values["DENALI_DEPLOYMENT_ENVIRONMENT"] = "denali-prod"
-        values["DENALI_DEPLOYMENT_APP"] = "denali-production"
-    else:
-        values["DENALI_DEPLOYMENT_EXECUTION_MODE"] = "active"
-    with pytest.raises(ValueError, match="schema preparation"):
-        DeploymentExecution.from_environment(values)
 
 
 def test_draining_keeps_github_children_queued_and_finishes_other_finite_children(monkeypatch):
@@ -440,3 +369,279 @@ def test_local_compose_ignores_hosted_standby_and_keeps_existing_health_contract
     with TestClient(app) as client:
         assert client.get("/healthz").json() == {"status": "ready", "version": "0.1.0"}
         assert client.get("/v1/context").status_code == 200
+
+
+@pytest.mark.parametrize("mode", ["active", "draining", "standby", "canary"])
+def test_canceled_destination_cannot_build_any_runtime_graph(monkeypatch, mode):
+    monkeypatch.setenv("DENALI_DEPLOYMENT_WORKSPACE", "transilience-dev")
+    with pytest.raises(ValueError, match="workspace is invalid"):
+        load_graph(monkeypatch, mode)
+
+
+def test_migration_only_remote_operations_are_absent_but_source_identity_is_preserved(monkeypatch):
+    import inspect
+
+    import psycopg
+
+    monkeypatch.setenv("DENALI_DSN", "postgresql://reader:private@host.example/database")
+    monkeypatch.setenv("CLERK_SECRET_KEY", "sk_test_synthetic")
+    monkeypatch.setattr(psycopg, "connect", lambda *a, **k: pytest.fail("database connected"))
+    graph = load_graph(monkeypatch, "standby")
+    retained = {
+        "migration_execution_identity", "migration_database_identity", "migration_runtime_safety",
+        "migration_readiness_snapshot",
+    }
+    assert {name for name in graph if name.startswith("migration_")} == retained
+    identity = graph["migration_execution_identity"]()
+    database = graph["migration_database_identity"]()
+    safety = graph["migration_runtime_safety"]()
+    assert identity["workspace"] == "transilience"
+    assert identity["execution_mode"] == "standby"
+    assert database["deployment"] == safety["identity"] == identity
+    assert database["database_fingerprint"] == safety["database_fingerprint"]
+    assert safety["protocol"] == 1 and safety["runtime_fences"] is True
+    assert safety["schema_preparation"] is False
+    assert "private" not in repr(database) and "host.example" not in repr(database)
+    for name in ("validation_worker", "collection_worker"):
+        assert list(inspect.signature(graph[name]).parameters) == ["job_id"]
+        with pytest.raises(TypeError, match="read_only_diagnostic"):
+            graph[name](JOB, read_only_diagnostic=True)
+    assert not inspect.signature(graph["diagnose_shasta_pilot_workspace"]).parameters
+    with pytest.raises(TypeError, match="read_only_diagnostic"):
+        graph["diagnose_shasta_pilot_workspace"](read_only_diagnostic=True)
+
+
+def pinned_runtime_values():
+    from denali.deployment_readiness import database_identity_from_environment
+
+    values = {
+        "DENALI_DSN": "postgresql://reader:private-correct@host.example/database",
+        "CLERK_SECRET_KEY": "sk_live_synthetic",
+        "DENALI_DEPLOYMENT_WORKSPACE": "transilience",
+        "DENALI_DEPLOYMENT_ENVIRONMENT": "denali-prod",
+        "DENALI_DEPLOYMENT_APP": "denali-production",
+        "MODAL_ENVIRONMENT": "denali-prod",
+    }
+    values["DENALI_DEPLOYMENT_DATABASE_FINGERPRINT"] = database_identity_from_environment(values)[
+        "database_fingerprint"
+    ]
+    return values
+
+
+@pytest.mark.parametrize("dsn_matches", [True, False])
+def test_hosted_api_honors_source_database_pin_before_any_database_access(monkeypatch, dsn_matches):
+    import psycopg
+
+    values = pinned_runtime_values()
+    if not dsn_matches:
+        values["DENALI_DSN"] = "postgresql://reader:private-wrong@different.example/database"
+    for key, value in values.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(psycopg, "connect", lambda *a, **k: pytest.fail("database connected"))
+    arguments = {
+        "auth_mode": "clerk", "authenticator": HeaderAuthenticator(),
+        "repository": object(), "migrate_on_start": False,
+    }
+    if dsn_matches:
+        assert create_app(**arguments).state is not None
+    else:
+        with pytest.raises(DeploymentExecutionDeferred, match="identity is unverified") as error:
+            create_app(**arguments)
+        assert "private" not in str(error.value) and "different.example" not in str(error.value)
+
+
+@pytest.mark.parametrize("name,arguments", [
+    ("validation_worker", [JOB]), ("collection_worker", [JOB]),
+    ("vulnerability_import_worker", [JOB]), ("resource_write_worker", [JOB]),
+    ("resume_github_source_collections", []), ("schedule_aws_agent_runtime_collection", []),
+    ("schedule_azure_agent_runtime_collection", []), ("native_connection_settings_tick", []),
+    ("migration_runtime_safety", []), ("api", []),
+])
+def test_wrong_source_database_cannot_initialize_provider_claim_or_produce_jobs(
+    monkeypatch, name, arguments,
+):
+    import psycopg
+
+    values = pinned_runtime_values()
+    values["DENALI_DSN"] = "postgresql://reader:private-wrong@different.example/database"
+    for key, value in values.items():
+        monkeypatch.setenv(key, value)
+    graph = load_graph(monkeypatch, "active", publisher="true")
+    monkeypatch.setattr(psycopg, "connect", lambda *a, **k: pytest.fail("database connected"))
+    globals_ = graph[name].__globals__
+    globals_["_configure_aws_oidc"] = globals_["_configure_gcp_oidc"] = (
+        lambda: pytest.fail("provider initialized")
+    )
+    with pytest.raises(DeploymentExecutionDeferred, match="identity is unverified"):
+        graph[name](*arguments)
+
+
+def test_correct_source_database_pin_preserves_normal_durable_worker_dispatch(monkeypatch):
+    import denali.api.validation as validation
+    import denali.store.repository as store
+
+    values = pinned_runtime_values()
+    for key, value in values.items():
+        monkeypatch.setenv(key, value)
+    graph = load_graph(monkeypatch, "active")
+    globals_ = graph["validation_worker"].__globals__
+    globals_["_configure_aws_oidc"] = globals_["_configure_gcp_oidc"] = lambda: None
+    globals_["_validators"] = lambda: {"synthetic": "unchanged"}
+    repository = object()
+    calls = []
+    monkeypatch.setattr(store, "PostgresInventoryRepository", lambda dsn: repository)
+    monkeypatch.setattr(validation, "run_durable_validation_job", lambda *args, **kwargs: (
+        calls.append((args, kwargs))
+    ))
+    assert graph["validation_worker"](JOB) is None
+    assert calls[0][0] == (repository, {"synthetic": "unchanged"}, JOB)
+    assert calls[0][1]["on_healthy"] is graph["_queue_primary_collection"]
+
+
+def test_legacy_unpinned_execution_does_not_require_database_or_clerk_configuration(monkeypatch):
+    import psycopg
+
+    monkeypatch.setattr(psycopg, "connect", lambda *a, **k: pytest.fail("database connected"))
+    execution = DeploymentExecution()
+    execution.verify_database({})
+    with pytest.raises(DeploymentExecutionDeferred, match="identity is unverified"):
+        execution.verify_database({}, required=True)
+
+
+
+def schema_preparation_values():
+    from denali.deployment_readiness import database_identity_from_environment
+
+    values = {
+        "DENALI_DSN": "postgresql://reader:runtime-private@ep-dev-pooler.ap-south-1.aws.neon.tech/dev",
+        "DENALI_MIGRATION_DSN": (
+            "postgresql://owner:migration-private@ep-dev.ap-south-1.aws.neon.tech/dev"
+        ),
+        "CLERK_SECRET_KEY": "sk_test_synthetic",
+        "DENALI_DEPLOYMENT_WORKSPACE": "transilience",
+        "DENALI_DEPLOYMENT_ENVIRONMENT": "denali-dev",
+        "DENALI_DEPLOYMENT_APP": "denali-dev",
+        "DENALI_DEPLOYMENT_EXECUTION_MODE": "active",
+    }
+    values["DENALI_DEPLOYMENT_DATABASE_FINGERPRINT"] = database_identity_from_environment(values)[
+        "database_fingerprint"
+    ]
+    return values
+
+
+def test_active_schema_migration_accepts_same_neon_pooled_and_direct_binding(monkeypatch):
+    import psycopg
+
+    import denali.store.db as database
+
+    values = schema_preparation_values()
+    for key, value in values.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(psycopg, "connect", lambda *a, **k: pytest.fail("DB connected"))
+    graph = load_graph(monkeypatch, "active")
+    calls = []
+    monkeypatch.setattr(database, "migrate", calls.append)
+    graph["migrate_database"]()
+    assert calls == [values["DENALI_MIGRATION_DSN"]]
+
+
+@pytest.mark.parametrize("changed", ["host", "dbname", "port", "pin"])
+def test_schema_migration_refuses_other_direct_binding_before_migration(monkeypatch, changed):
+    import psycopg
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+    import denali.store.db as database
+
+    values = schema_preparation_values()
+    if changed == "pin":
+        values["DENALI_DEPLOYMENT_DATABASE_FINGERPRINT"] = "0" * 64
+    else:
+        config = conninfo_to_dict(values["DENALI_MIGRATION_DSN"])
+        config[changed] = {
+            "host": "ep-other.ap-south-1.aws.neon.tech", "dbname": "other", "port": "6432",
+        }[changed]
+        values["DENALI_MIGRATION_DSN"] = make_conninfo(**config)
+    for key, value in values.items():
+        monkeypatch.setenv(key, value)
+    graph = load_graph(monkeypatch, "active")
+    monkeypatch.setattr(psycopg, "connect", lambda *a, **k: pytest.fail("DB connected"))
+    monkeypatch.setattr(database, "migrate", lambda *a: pytest.fail("migration called"))
+    with pytest.raises(DeploymentExecutionDeferred) as error:
+        graph["migrate_database"]()
+    assert "private" not in str(error.value) and "ep-other" not in str(error.value)
+
+
+@pytest.mark.parametrize("mode", ["active", "standby", "draining", "canary"])
+def test_one_off_source_schema_preparation_selector_is_retired(mode):
+    values = schema_preparation_values()
+    values.update(
+        DENALI_DEPLOYMENT_EXECUTION_MODE=mode, DENALI_DEPLOYMENT_PREPARE_SOURCE_SCHEMA="true",
+    )
+    with pytest.raises(ValueError, match="schema preparation is retired"):
+        DeploymentExecution.from_environment(values)
+
+
+@pytest.mark.parametrize("mode", ["standby", "draining", "canary"])
+def test_nonactive_schema_mutation_has_no_legacy_exception(monkeypatch, mode):
+    import psycopg
+
+    monkeypatch.setattr(psycopg, "connect", lambda *a, **k: pytest.fail("DB connected"))
+    # Even an old in-process selector cannot resurrect the retired deployment path.
+    execution = DeploymentExecution(mode=mode, prepare_source_schema=True)
+    with pytest.raises(DeploymentExecutionDeferred, match="schema mutation is deferred"):
+        execution.require_schema_preparation({})
+
+
+
+@pytest.mark.parametrize("field,value", [
+    ("host", "ep-other.ap-south-1.aws.neon.tech"), ("dbname", "other_database"),
+])
+def test_database_status_refuses_other_direct_database_before_connect(monkeypatch, field, value):
+    import psycopg
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+    values = schema_preparation_values()
+    config = conninfo_to_dict(values["DENALI_MIGRATION_DSN"])
+    config[field] = value
+    values["DENALI_MIGRATION_DSN"] = make_conninfo(**config)
+    for key, item in values.items():
+        monkeypatch.setenv(key, item)
+    graph = load_graph(monkeypatch, "active")
+    monkeypatch.setattr(psycopg, "connect", lambda *a, **k: pytest.fail("DB connected"))
+    with pytest.raises(DeploymentExecutionDeferred, match="binding is unverified"):
+        graph["database_status"]()
+
+
+def test_database_status_reads_paired_direct_database_with_distinct_role(monkeypatch, capsys):
+    import psycopg
+
+    values = schema_preparation_values()
+    for key, value in values.items():
+        monkeypatch.setenv(key, value)
+    graph = load_graph(monkeypatch, "active")
+    calls = []
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            pass
+
+        def execute(self, statement):
+            calls.append(statement)
+            if statement == "SELECT current_database()":
+                return SimpleNamespace(fetchone=lambda: ("dev",))
+            assert statement == "SELECT version FROM schema_migration ORDER BY version"
+            return SimpleNamespace(fetchall=lambda: [("029_github_collection_continuations.sql",)])
+
+    def connect(dsn):
+        assert dsn == values["DENALI_MIGRATION_DSN"]
+        return Connection()
+
+    monkeypatch.setattr(psycopg, "connect", connect)
+    assert graph["database_status"]() is None
+    assert len(calls) == 2
+    assert capsys.readouterr().out == (
+        "database=dev migrations=1 latest=029_github_collection_continuations.sql\n"
+    )
