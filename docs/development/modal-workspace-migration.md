@@ -127,6 +127,11 @@ information omits the stored key manifest. It refuses other SDK versions or an
 unrecognized metadata shape. It does not infer membership by subtracting image
 environment defaults, export runtime identity tokens, or use raw private RPCs.
 An unsupported SDK is a stopped transfer, not permission to skip verification.
+The serialized helper is explicitly registered as `relay`, matching its exact
+OIDC function-name pin; an unnamed nested function has a qualified name in
+SDK 1.6.1. Identity checks remain exact. Refusals retain only fixed failure
+categories for token parsing, identity, expiry, transfer context, confidential
+read or encryption; no claim values or raw remote exceptions enter receipts.
 
 ## Credential and provider identity separation
 

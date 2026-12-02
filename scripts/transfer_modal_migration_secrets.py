@@ -74,6 +74,16 @@ RESERVED_RUNTIME_KEYS = frozenset(
         "MODAL_AUTOMOUNT",
     }
 )
+RELAY_FAILURES = frozenset(
+    {
+        "relay-identity-token-invalid",
+        "relay-runtime-identity-mismatch",
+        "relay-identity-token-expired",
+        "relay-transfer-context-invalid",
+        "relay-confidential-read-failed",
+        "relay-encryption-failed",
+    }
+)
 SAFE_FAILURES = frozenset(
     {
         "invalid-key-metadata",
@@ -101,7 +111,7 @@ SAFE_FAILURES = frozenset(
         "helper-run-cleanup-unconfirmed",
         "client-cleanup-pending",
     }
-)
+) | RELAY_FAILURES
 
 
 class TransferRefused(Exception):
@@ -193,6 +203,7 @@ def make_helper(secret: Any | None, context: dict, keys: list[str], recipient: b
     )
     app_name = "denali-secret-relay-" + uuid4().hex[:16]
     app = modal.App(app_name)
+    function_name = "relay"
     pinned_context = dict(context)
     pinned_keys = tuple(keys)
 
@@ -203,6 +214,7 @@ def make_helper(secret: Any | None, context: dict, keys: list[str], recipient: b
         import os
         import time
 
+        failure = "relay-identity-token-invalid"
         try:
             # This probe returns only verified labels, never the identity token.
             token = os.environ["MODAL_IDENTITY_TOKEN"]
@@ -210,18 +222,21 @@ def make_helper(secret: Any | None, context: dict, keys: list[str], recipient: b
             if len(parts) != 3 or len(parts[1]) > 32768:
                 raise ValueError
             claims = json.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
+            failure = "relay-runtime-identity-mismatch"
             expected = {
                 "iss": "https://oidc.modal.com",
                 "aud": "oidc.modal.com",
                 "workspace_id": pinned_context["owner"],
                 "environment_name": pinned_context["environment"],
                 "app_name": app_name,
-                "function_name": "relay",
+                "function_name": function_name,
             }
             if any(claims.get(key) != value for key, value in expected.items()):
                 raise ValueError
+            failure = "relay-identity-token-expired"
             if type(claims.get("exp")) not in (int, float) or claims["exp"] <= time.time():
                 raise ValueError
+            failure = "relay-transfer-context-invalid"
             if pinned_context["purpose"] == "workspace-proof":
                 if pinned_keys or recipient:
                     raise ValueError
@@ -241,6 +256,7 @@ def make_helper(secret: Any | None, context: dict, keys: list[str], recipient: b
             ).encode()
             if hashlib.sha256(manifest).hexdigest() != pinned_context["manifest_sha256"]:
                 raise ValueError
+            failure = "relay-confidential-read-failed"
             bundle = {key: os.environ[key] for key in pinned_keys}
             plain = json.dumps(
                 {"context": pinned_context, "bundle": bundle},
@@ -250,6 +266,7 @@ def make_helper(secret: Any | None, context: dict, keys: list[str], recipient: b
             ).encode()
             if len(plain) > 4 * 1024 * 1024:
                 raise ValueError
+            failure = "relay-encryption-failed"
             from cryptography.hazmat.primitives import hashes, serialization
             from cryptography.hazmat.primitives.asymmetric import padding
             from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -276,9 +293,12 @@ def make_helper(secret: Any | None, context: dict, keys: list[str], recipient: b
                 )
             }
         except Exception:
-            raise RuntimeError("migration-relay-refused") from None
+            raise RuntimeError("migration-relay-refused:" + failure) from None
 
     function = app.function(
+        # Serialized nested functions otherwise inherit their qualified Python
+        # name, which differs from the exact OIDC function-name pin above.
+        name=function_name,
         image=image,
         secrets=[secret] if secret is not None else [],
         timeout=60,
@@ -298,7 +318,7 @@ async def call_helper(app, function, client, environment, cleanup_pending=None):
         await asyncio.wait_for(context.__aenter__(), IMAGE_TIMEOUT)
         entered = True
         return await asyncio.wait_for(function.remote.aio(), HELPER_TIMEOUT)
-    except BaseException:
+    except BaseException as error:
         if not entered:
             # SDK 1.6.1 App.run's cancelled async generator executes its own
             # disconnect finally. Also explicitly close our public context.
@@ -313,6 +333,12 @@ async def call_helper(app, function, client, environment, cleanup_pending=None):
                     {"kind": "ephemeral-helper", "environment": environment, "app": app.name}
                 )
             raise TransferRefused("helper-run-cleanup-unconfirmed") from None
+        # Only our exact, fixed remote labels may cross the receipt boundary.
+        # SDK/provider messages, claim values and confidential locals never do.
+        if type(error) is RuntimeError and len(error.args) == 1:
+            for failure in RELAY_FAILURES:
+                if error.args[0] == "migration-relay-refused:" + failure:
+                    raise TransferRefused(failure) from None
         raise
     finally:
         if entered:
