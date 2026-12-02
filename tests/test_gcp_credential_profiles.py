@@ -402,7 +402,11 @@ def test_shasta_diagnostic_keeps_legacy_adc_when_native_gcp_is_configured(monkey
                 "configuration": {"domain": "example.test", "admin_email": "admin@example.test"},
             }
 
-    monkeypatch.setattr(repository, "PostgresInventoryRepository", lambda _dsn: Repository())
+    def read_only_repository(_dsn, *, read_only):
+        assert read_only is True
+        return Repository()
+
+    monkeypatch.setattr(repository, "PostgresInventoryRepository", read_only_repository)
     result = diagnose_pilot_workspace()
     assert result["stage"] == "workload_identity"
     assert result["state"] == "failed"

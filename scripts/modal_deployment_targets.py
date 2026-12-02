@@ -18,7 +18,7 @@ from pathlib import Path
 
 MANIFEST = Path(__file__).resolve().parents[1] / "web" / "deployment" / "modal-targets.json"
 WORKSPACES = ("transilience", "transilience-dev")
-EXECUTION_MODES = ("active", "draining", "standby")
+EXECUTION_MODES = ("active", "draining", "standby", "canary")
 
 
 def deployment_target(environment: str, workspace: str = "transilience") -> dict[str, str]:

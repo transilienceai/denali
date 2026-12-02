@@ -7,6 +7,7 @@ import importlib.util
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -176,7 +177,8 @@ def test_upstream_exception_and_body_cannot_leak_credentials_in_cli_errors(monke
     assert secret not in str(error.value)
 
 
-def test_low_level_probe_bounds_request_timeout_and_response_size(monkeypatch):
+@pytest.mark.parametrize("budget,expected", [(25, 25), (2.5, 2.5), (60, 25)])
+def test_low_level_probe_bounds_request_timeout_and_response_size(monkeypatch, budget, expected):
     recorded = {}
 
     class FakeResponse:
@@ -208,9 +210,53 @@ def test_low_level_probe_bounds_request_timeout_and_response_size(monkeypatch):
 
     monkeypatch.setattr(ingress.http.client, "HTTPSConnection", FakeConnection)
     with pytest.raises(ingress.SmokeFailure, match="metadata budget"):
-        ingress.get(ingress.ORIGINS["production"][0], "/healthz", {}, 16)
-    assert recorded["timeout"] == 25
+        ingress.get(ingress.ORIGINS["production"][0], "/healthz", {}, 16,
+                    timeout_seconds=budget)
+    assert recorded["timeout"] == expected
     assert recorded["closed"] is True
+
+
+@pytest.mark.parametrize("budget", [0, -1, float("inf"), float("nan"), True, "25"])
+def test_invalid_remaining_budget_never_opens_a_connection(monkeypatch, budget):
+    monkeypatch.setattr(ingress.http.client, "HTTPSConnection", lambda *_a, **_k: pytest.fail(
+        "expired or unsupported deadline must not start another request",
+    ))
+    with pytest.raises(ingress.SmokeFailure, match="metadata deadline"):
+        ingress.get(ingress.ORIGINS["production"][0], "/healthz", {}, 16,
+                    timeout_seconds=budget)
+
+
+def test_remaining_budget_bounds_the_absolute_request_deadline(monkeypatch):
+    times = iter([10.0, 10.2, 10.3, 11.1])
+    socket_timeouts = []
+
+    class Response:
+        def read1(self, _limit):
+            pytest.fail("body read must stop after the shorter absolute deadline")
+
+    class Connection:
+        sock = SimpleNamespace(settimeout=socket_timeouts.append)
+
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def connect(self):
+            pass
+
+        def request(self, *_args, **_kwargs):
+            pass
+
+        def getresponse(self):
+            return Response()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(ingress.time, "monotonic", lambda: next(times))
+    monkeypatch.setattr(ingress.http.client, "HTTPSConnection", Connection)
+    with pytest.raises(ingress.SmokeFailure, match="metadata deadline"):
+        ingress.get(ingress.ORIGINS["production"][0], "/healthz", {}, 16, timeout_seconds=1)
+    assert all(0 < value <= 1 for value in socket_timeouts)
 
 
 def test_low_level_timeout_is_sanitized_without_immediate_retry(monkeypatch):

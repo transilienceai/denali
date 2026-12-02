@@ -59,6 +59,7 @@ cd "${repository_root}"
 export PYTHONPATH="${repository_root}/src${PYTHONPATH:+:${PYTHONPATH}}"
 
 export DENALI_DEPLOYMENT_WORKSPACE="${DENALI_DEPLOYMENT_WORKSPACE-transilience}"
+export DENALI_DEPLOYMENT_DATABASE_FINGERPRINT="${DENALI_DEPLOYMENT_DATABASE_FINGERPRINT:-${DENALI_ACTIVE_DATABASE_FINGERPRINT:-}}"
 if [[ "${DENALI_DEPLOYMENT_WORKSPACE}" == "transilience-dev" \
   && -z "${DENALI_DEPLOYMENT_EXECUTION_MODE+x}" ]]; then
   echo "A destination workspace deployment requires an explicit execution mode." >&2
@@ -66,7 +67,7 @@ if [[ "${DENALI_DEPLOYMENT_WORKSPACE}" == "transilience-dev" \
 fi
 export DENALI_DEPLOYMENT_EXECUTION_MODE="${DENALI_DEPLOYMENT_EXECUTION_MODE-active}"
 case "${DENALI_DEPLOYMENT_EXECUTION_MODE}" in
-  active|draining|standby) ;;
+  active|draining|standby|canary) ;;
   *) echo "Refusing unreviewed deployment execution mode." >&2; exit 2 ;;
 esac
 export DENALI_DEPLOYMENT_PREPARE_SOURCE_SCHEMA="${DENALI_DEPLOYMENT_PREPARE_SOURCE_SCHEMA-false}"
@@ -77,11 +78,6 @@ fi
 if [[ "${DENALI_DEPLOYMENT_WORKSPACE}" == "transilience" \
   && "${DENALI_DEPLOYMENT_EXECUTION_MODE}" != "active" ]]; then
   echo "Production source draining or standby requires the future reviewed cutover gate." >&2
-  exit 2
-fi
-if [[ "${DENALI_DEPLOYMENT_WORKSPACE}" == "transilience-dev" \
-  && "${DENALI_DEPLOYMENT_EXECUTION_MODE}" == "active" ]]; then
-  echo "Destination activation is blocked until the reviewed single-owner cutover gate exists." >&2
   exit 2
 fi
 if [[ "${DENALI_DEPLOYMENT_WORKSPACE}" == "transilience-dev" \
@@ -112,17 +108,7 @@ run_modal() {
     modal "$1" --profile "${DENALI_DEPLOYMENT_WORKSPACE}" "${@:2}"
   fi
 }
-if [[ "${DENALI_DEPLOYMENT_WORKSPACE}" == "transilience-dev" ]]; then
-  if [[ "${GITHUB_ACTIONS:-}" == "true" \
-    || -n "${DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_ID:-}" \
-    || -n "${DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_SECRET:-}" ]]; then
-    export MODAL_TOKEN_ID="${DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_ID:-}"
-    export MODAL_TOKEN_SECRET="${DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_SECRET:-}"
-  else
-    # An ambient legacy token must not override the explicit destination profile.
-    unset MODAL_TOKEN_ID MODAL_TOKEN_SECRET
-  fi
-fi
+
 export DENALI_MODAL_PROVIDER_SECRET_NAME="${DENALI_MODAL_PROVIDER_SECRET_NAME:-denali-github-provider}"
 export DENALI_ENABLE_SHARED_JIRA_READS="${DENALI_ENABLE_SHARED_JIRA_READS-false}"
 if [[ "${DENALI_ENABLE_SHARED_JIRA_READS}" != "true" && "${DENALI_ENABLE_SHARED_JIRA_READS}" != "false" ]]; then
@@ -157,16 +143,30 @@ if [[ -n "${shared_origin}" || -n "${allowed_orgs}" ]]; then
 fi
 
 # Fail before migrations or deployment if dedicated ingress credentials are unavailable.
-if [[ "${GITHUB_ACTIONS:-}" == "true" \
-  && ( -z "${MODAL_TOKEN_ID:-}" || -z "${MODAL_TOKEN_SECRET:-}" ) ]]; then
-  echo "Selected workspace deployment credentials are missing." >&2
-  exit 2
-fi
 python3 scripts/verify_modal_ingress.py --environment production \
   --modal-origin "${production_modal_origin}" --web-origin "${production_web_origin}" \
   --workspace "${DENALI_DEPLOYMENT_WORKSPACE}" \
   --execution-mode "${DENALI_DEPLOYMENT_EXECUTION_MODE}" --expected-revision "${head_sha}" \
   --preflight-only
+python3 scripts/prove_modal_deployment_owner.py --environment production \
+  --workspace "${DENALI_DEPLOYMENT_WORKSPACE}" \
+  --execution-mode "${DENALI_DEPLOYMENT_EXECUTION_MODE}"
+if [[ "${DENALI_DEPLOYMENT_WORKSPACE}" == "transilience-dev" ]]; then
+  if [[ "${GITHUB_ACTIONS:-}" == "true" \
+    || -n "${DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_ID:-}" \
+    || -n "${DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_SECRET:-}" ]]; then
+    export MODAL_TOKEN_ID="${DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_ID:-}"
+    export MODAL_TOKEN_SECRET="${DENALI_TRANSILIENCE_DEV_MODAL_TOKEN_SECRET:-}"
+  else
+    # An ambient legacy token must not override the explicit destination profile.
+    unset MODAL_TOKEN_ID MODAL_TOKEN_SECRET
+  fi
+fi
+if [[ "${GITHUB_ACTIONS:-}" == "true" \
+  && ( -z "${MODAL_TOKEN_ID:-}" || -z "${MODAL_TOKEN_SECRET:-}" ) ]]; then
+  echo "Selected workspace deployment credentials are missing." >&2
+  exit 2
+fi
 python3 scripts/modal_deployment_targets.py --environment production \
   --workspace "${DENALI_DEPLOYMENT_WORKSPACE}" --verify-credentials >/dev/null
 
@@ -177,7 +177,8 @@ if [[ "${DENALI_DEPLOYMENT_EXECUTION_MODE}" == "active" ]]; then
   run_modal run --env "${prod_modal_environment}" modal_app.py::migrate_database
   run_modal run --env "${prod_modal_environment}" modal_app.py::database_status
 fi
-run_modal deploy --env "${prod_modal_environment}" modal_app.py
+run_modal deploy --env "${prod_modal_environment}" modal_app.py \
+  --tag "denali-${DENALI_DEPLOYMENT_EXECUTION_MODE}-${head_sha}"
 
 python3 scripts/verify_modal_ingress.py --environment production \
   --modal-origin "${production_modal_origin}" --web-origin "${production_web_origin}" \

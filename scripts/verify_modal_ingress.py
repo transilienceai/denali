@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import http.client
 import json
+import math
 import os
 import re
 import ssl
@@ -89,13 +90,20 @@ def deployment_identity(
     }
 
 
-def get(origin: str, path: str, headers: Mapping[str, str], limit: int) -> Response:
+def get(
+    origin: str, path: str, headers: Mapping[str, str], limit: int, *,
+    timeout_seconds: float = REQUEST_TIMEOUT_SECONDS,
+) -> Response:
     """GET one reviewed origin, with no redirects and one bounded request deadline."""
+    if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float)) \
+            or not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
+        raise SmokeFailure("request timed out within its metadata deadline")
+    timeout_seconds = min(timeout_seconds, REQUEST_TIMEOUT_SECONDS)
     hostname = urlsplit(origin).hostname
     connection = http.client.HTTPSConnection(
-        hostname, timeout=REQUEST_TIMEOUT_SECONDS, context=ssl.create_default_context(),
+        hostname, timeout=timeout_seconds, context=ssl.create_default_context(),
     )
-    deadline = time.monotonic() + REQUEST_TIMEOUT_SECONDS
+    deadline = time.monotonic() + timeout_seconds
     try:
         connection.connect()
         transport = connection.sock

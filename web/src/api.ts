@@ -415,6 +415,7 @@ export const api = {
   disableSharedMicrosoft: (provider: SharedMicrosoftProvider, id: string) => request<{ status: string }>(`/v1/shared/connections/${provider}/${encodeURIComponent(id)}/disable`, { method: "POST" }),
   deleteSharedMicrosoft: (provider: SharedMicrosoftProvider, id: string, confirmationName: string) => request<{ status: string }>(`/v1/shared/connections/${provider}/${encodeURIComponent(id)}`, { method: "DELETE", body: JSON.stringify({ confirmation_name: confirmationName }) }),
   context: (signal?: AbortSignal) => request<DenaliContext>("/v1/context", { signal }),
+  deploymentHealth: (signal?: AbortSignal) => request<unknown>("/healthz", { signal }),
   inviteOrganizationMembers: (emails: string[], role: OrganizationRole) =>
     request<BulkInviteResult>("/v1/profile/organization/invitations/bulk", {
       method: "POST",

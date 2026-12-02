@@ -108,6 +108,10 @@ app-sidebar {
 .auth-card, .auth-status { min-width: min(420px, 100%); padding: 28px; border: 1px solid rgba(255,255,255,.12); border-radius: 18px; background: rgba(255,255,255,.96); box-shadow: 0 24px 70px rgba(0,0,0,.28); }
 .auth-card { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; }.auth-card h1 { margin: 0; font: 700 24px "Inter"; }.auth-card p { margin: 0 0 4px; color: var(--muted); }.auth-status { min-width: 0; color: #dce9ef; background: rgba(255,255,255,.08); text-align: center; }
 .read-only-banner { padding: 14px 18px; border: 1px solid #d8e3ed; border-radius: 12px; background: #f5f8fb; display: flex; align-items: center; gap: 12px; color: #49647b; }.read-only-banner svg { flex: none; }.read-only-banner div { display: flex; flex-direction: column; }.read-only-banner strong { color: var(--ink); font-size: 12px; }.read-only-banner span { margin-top: 3px; font-size: 11px; }
+.workspace-update-notice { margin-bottom: 18px; padding: 16px 18px; display: flex; align-items: flex-start; gap: 12px; border: 1px solid var(--color-role-info-border-focus); border-radius: var(--border-radius-sm); background: var(--color-role-info-subtle); color: var(--color-role-info-foreground); }
+.workspace-update-notice > svg { width: 20px; height: 20px; flex: none; margin-top: 1px; }
+.workspace-update-notice strong { display: block; color: var(--color-role-text-content-heading); font-size: 13px; line-height: 1.5; }
+.workspace-update-notice p { margin: 4px 0 0; color: var(--color-role-text-content-muted); font-size: 12px; line-height: 1.6; }
 .read-only-detail :is(button, input, textarea, select):disabled { opacity: .55; cursor: not-allowed; }
 .read-only-detail .connection-launch-actions a { display: none; }
 .drawer-read-only { padding: 13px 20px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 9px; color: var(--muted); font-size: 11px; }.drawer-read-only svg { width: 16px; color: var(--blue); }

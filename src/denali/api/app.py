@@ -132,7 +132,7 @@ from denali.connectors.entra_connection import EntraConnectionCollector
 from denali.connectors.gcp_deployments import GcpConnectionDeploymentCollector
 from denali.connectors.github_repository import GitHubRepositoryCollector
 from denali.connectors.google_workspace import GoogleWorkspaceConnectionCollector
-from denali.deployment_execution import DeploymentExecution
+from denali.deployment_execution import DeploymentExecution, canary_read_allowed
 from denali.domain import ActivityBatch, FindingBatch, InventoryBatch
 from denali.domain.inventory import ASSET_CATEGORY_KINDS, InventoryCategory
 from denali.integrations import shared_jira
@@ -1378,14 +1378,21 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        canary = configured_auth_mode == "clerk" and configured_execution.mode == "canary"
         if repository is not None:
-            app.state.repository = repository
+            if canary:
+                if not isinstance(repository, PostgresInventoryRepository):
+                    raise ValueError("canary requires the read-only PostgreSQL repository")
+                app.state.repository = repository.as_read_only()
+            else:
+                app.state.repository = repository
         elif configured_dsn:
-            if migrate_on_start:
+            if migrate_on_start and configured_auth_mode == "local":
                 migrate(configured_dsn)
-            app.state.repository = PostgresInventoryRepository(configured_dsn)
+            app.state.repository = PostgresInventoryRepository(configured_dsn, read_only=canary)
         else:
             app.state.repository = None
+        app.state.deployment_execution = configured_execution
         app.state.tenant_id = configured_tenant
         app.state.auth_mode = configured_auth_mode
         app.state.authenticator = configured_authenticator
@@ -1597,10 +1604,22 @@ def create_app(
             return JSONResponse(status_code=422, content={"detail": "invalid resource action"})
         return await request_validation_exception_handler(request, error)
 
+    from psycopg.errors import ReadOnlySqlTransaction
+
+    @app.exception_handler(ReadOnlySqlTransaction)
+    async def canary_read_only_failure(request: Request, error: ReadOnlySqlTransaction):
+        return JSONResponse(
+            status_code=503, content={"detail": "read-only deployment refused a state change"},
+            headers={"Cache-Control": "no-store"},
+        )
+
     @app.middleware("http")
     async def authenticate_request_context(request: Request, call_next: Callable[..., Any]):
         original_path = request.scope["path"]
-        if configured_auth_mode == "clerk" and not configured_execution.is_active:
+        if configured_auth_mode == "clerk" and not configured_execution.is_active and not (
+            configured_execution.mode == "canary"
+            and canary_read_allowed(request.method, original_path)
+        ):
             safe_metadata = request.method in {"GET", "HEAD"} and original_path in {
                 "/healthz", "/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json",
             }
@@ -1821,12 +1840,20 @@ def create_app(
             return JSONResponse(
                 status_code=503, content={"detail": "Denali storage is not configured"}
             )
-        resolve_tenant = getattr(repo, "resolve_tenant", None)
+        resolve_tenant = getattr(
+            repo, "lookup_tenant" if configured_execution.mode == "canary" else "resolve_tenant",
+            None,
+        )
         if resolve_tenant is None:
             return JSONResponse(
                 status_code=503, content={"detail": "tenant mapping is not configured"}
             )
         tenant_id = await run_in_threadpool(resolve_tenant, identity.organization_id)
+        if tenant_id is None:
+            return JSONResponse(
+                status_code=404, content={"detail": "workspace is not provisioned"},
+                headers={"Cache-Control": "no-store"},
+            )
         request.state.denali_auth = identity
         request.state.denali_tenant_id = tenant_id
         if _requires_admin(request) and not identity.can_write:
@@ -2396,7 +2423,7 @@ def create_app(
             "tenant_id": tenant_id,
             "organization_id": identity.organization_id,
             "role": identity.role,
-            "can_write": identity.can_write,
+            "can_write": identity.can_write and configured_execution.mode != "canary",
         }
 
     @app.post("/v1/profile/organization/invitations/bulk")
@@ -2553,7 +2580,9 @@ def create_app(
 
     def _present_connections(request: Request, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         identity = getattr(request.state, "denali_auth", None)
-        statuses = platform_statuses(
+        # The canary proves saved data and rendering without consuming setup
+        # state, refreshing external credentials or calling the shared broker.
+        statuses = {} if configured_execution.mode == "canary" else platform_statuses(
             rows,
             client=request.app.state.shared_connections_client,
             org=identity.organization_id if identity is not None else None,
@@ -2570,7 +2599,8 @@ def create_app(
         return [
             connection_presentation(
                 row,
-                can_write=identity.can_write if identity is not None else True,
+                can_write=(identity.can_write if identity is not None else True)
+                and configured_execution.mode != "canary",
                 platform=statuses.get(
                     str((row.get("credential_reference") or {}).get("platform_connection_id"))
                 ),
@@ -7296,7 +7326,9 @@ def _context_for_tenant(request: Request, tenant_id: str) -> tuple[InventoryRead
 def _with_validation_state(request: Request, tenant_id: str, row: dict[str, Any]) -> dict[str, Any]:
     result = dict(row)
     identity = getattr(request.state, "denali_auth", None)
-    can_write = identity.can_write if identity is not None else True
+    can_write = (identity.can_write if identity is not None else True) and (
+        request.app.state.deployment_execution.mode != "canary"
+    )
     connection_key = (tenant_id, str(result["id"]))
     result["validation_state"] = _connection_validation_state(request, tenant_id, str(result["id"]))
     result["source_collection_state"] = "idle"

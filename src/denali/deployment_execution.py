@@ -19,6 +19,28 @@ _DRAINABLE_COLLECTION_KINDS = frozenset({
 })
 
 
+_CANARY_READ_PATHS = tuple(re.compile(pattern) for pattern in (
+    r"/v1/context", r"/v1/connections/catalog", r"/v1/connections",
+    r"/v1/connection-summaries(?:/[0-9a-f-]{36})?",
+    r"/v1/connections/[0-9a-f-]{36}",
+    r"/v1/connections/[0-9a-f-]{36}/(?:validation|collection)-jobs/[0-9a-f-]{36}",
+    r"/v1/inventory/(?:summary|assets(?:/[^/]{1,128})?)",
+    r"/v1/sources/coverage",
+    r"/v1/(?:findings|vulnerabilities|issues|detections)(?:/summary|/[0-9a-f-]{36})?",
+    r"/v1/(?:issues|detections)/evaluations",
+    r"/v1/code-to-cloud/(?:deployments|observations)",
+    r"/v1/activity(?:/summary|/[0-9a-f-]{36})?",
+    r"/v1/runtime/sessions(?:/[^/]{1,128})?",
+))
+
+
+def canary_read_allowed(method: str, path: str) -> bool:
+    """An explicit browser-read surface; callbacks, setup and internal APIs stay fenced."""
+    return method in {"GET", "HEAD"} and any(
+        pattern.fullmatch(path) for pattern in _CANARY_READ_PATHS
+    )
+
+
 class DeploymentExecutionDeferred(RuntimeError):
     """A non-active deployment must not begin an operator execution."""
 
@@ -38,7 +60,7 @@ class DeploymentExecution:
         cls, values: Mapping[str, str], *, app_name: str | None = None,
     ) -> DeploymentExecution:
         mode = values.get("DENALI_DEPLOYMENT_EXECUTION_MODE", "active")
-        if mode not in {"active", "draining", "standby"}:
+        if mode not in {"active", "draining", "standby", "canary"}:
             raise ValueError("deployment execution mode is invalid")
         workspace = values.get("DENALI_DEPLOYMENT_WORKSPACE", "transilience")
         if workspace not in {"transilience", "transilience-dev"}:
@@ -88,7 +110,7 @@ class DeploymentExecution:
         return self.mode in {"active", "draining"}
 
     def allows_collection(self, job_id: str, dsn: str) -> bool:
-        if self.mode == "standby":
+        if not self.allows_existing_jobs:
             return False
         if self.is_active:
             return True

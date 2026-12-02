@@ -255,68 +255,9 @@ def _configure_gcp_oidc() -> None:
 
 
 def _validators():
-    from denali.api.app import (
-        _azure_repos_client_from_environment,
-        _entra_consent_client_from_environment,
-        _github_app_from_environment,
-        _google_workspace_operator_from_environment,
-    )
-    from denali.connections import (
-        AwsConnectionValidator,
-        AzureConnectionValidator,
-        AzureReposConnectionValidator,
-        EntraConnectionValidator,
-        GcpConnectionValidator,
-        GitHubConnectionValidator,
-        GoogleWorkspaceConnectionValidator,
-    )
-    from denali.integrations.shared_azure_repos import AzureReposValidatorRouter
-    from denali.integrations.shared_connections_client import SharedConnectionsClient
-    from denali.integrations.shared_github import GitHubValidatorRouter
-    from denali.integrations.shared_google_workspace import WorkspaceValidatorRouter
-    from denali.integrations.shared_microsoft import MicrosoftValidatorRouter
+    from denali.deployment_diagnostics import validation_adapters
 
-    github_app = _github_app_from_environment()
-    platform = SharedConnectionsClient.from_environment()
-    github_validator = GitHubConnectionValidator(github_app) if github_app else None
-    azure_repos_client = _azure_repos_client_from_environment()
-    entra_client = _entra_consent_client_from_environment()
-    workspace_operator = _google_workspace_operator_from_environment()
-    return {
-        "aws": AwsConnectionValidator(),
-        "azure": MicrosoftValidatorRouter("azure", AzureConnectionValidator(), platform),
-        "entra": MicrosoftValidatorRouter(
-            "entra", EntraConnectionValidator(entra_client) if entra_client else None, platform
-        )
-        if entra_client or platform
-        else None,
-        "gcp": GcpConnectionValidator(),
-        "github": GitHubValidatorRouter(github_validator, platform)
-        if platform
-        else github_validator,
-        "azure_repos": (
-            AzureReposValidatorRouter(
-                AzureReposConnectionValidator(azure_repos_client) if azure_repos_client else None,
-                platform,
-            )
-            if platform
-            else AzureReposConnectionValidator(azure_repos_client)
-            if azure_repos_client
-            else None
-        ),
-        "google_workspace": (
-            WorkspaceValidatorRouter(
-                GoogleWorkspaceConnectionValidator(workspace_operator)
-                if workspace_operator
-                else None,
-                platform,
-            )
-            if platform
-            else GoogleWorkspaceConnectionValidator(workspace_operator)
-            if workspace_operator
-            else None
-        ),
-    }
+    return validation_adapters()
 
 
 @app.function(
@@ -326,7 +267,20 @@ def _validators():
     retries=0,
     **_region_options(),
 )
-def validation_worker(job_id: str) -> None:
+def validation_worker(job_id: str, read_only_diagnostic: bool = False) -> dict | None:
+    if type(read_only_diagnostic) is not bool:
+        raise ValueError("diagnostic selector must be literal boolean")
+    if read_only_diagnostic:
+        if execution.mode not in {"active", "standby"}:
+            return {"stage": "configuration", "state": "unknown", "counts": {}}
+        # Private SDK-only diagnostic, under this EXISTING trusted OIDC subject.
+        # Normal dispatch still supplies only its durable job UUID.
+        execution.verify_database(os.environ, required=True)
+        _configure_aws_oidc()
+        _configure_gcp_oidc()
+        from denali.deployment_diagnostics import bounded_provider_probe
+
+        return bounded_provider_probe(job_id)
     if not execution.allows_existing_jobs:
         return
     execution.verify_database(os.environ)
@@ -365,7 +319,7 @@ _PRIMARY_COLLECTION_KINDS = {
 
 
 def _queue_collection(repository, tenant_id: str, connection_id: str, kind: str) -> None:
-    if execution.mode == "standby":
+    if not execution.allows_existing_jobs:
         return
     job, created = repository.create_connection_collection_job(
         tenant_id, connection_id, collection_kind=kind
@@ -394,7 +348,7 @@ def _queue_collection(repository, tenant_id: str, connection_id: str, kind: str)
 
 
 def _queue_primary_collection(tenant_id: str, connection_id: str, provider: str) -> None:
-    if execution.mode == "standby":
+    if not execution.allows_existing_jobs:
         return
     from denali.store.repository import PostgresInventoryRepository
 
@@ -436,7 +390,18 @@ def _queue_primary_collection(tenant_id: str, connection_id: str, provider: str)
     retries=0,
     **_region_options(),
 )
-def collection_worker(job_id: str) -> None:
+def collection_worker(job_id: str, read_only_diagnostic: bool = False) -> dict | None:
+    if type(read_only_diagnostic) is not bool:
+        raise ValueError("diagnostic selector must be literal boolean")
+    if read_only_diagnostic:
+        from denali.deployment_diagnostics import OPERATORS, bounded_provider_probe
+
+        if execution.mode not in {"active", "standby"} or job_id not in OPERATORS:
+            return {"stage": "configuration", "state": "unknown", "counts": {}}
+        execution.verify_database(os.environ, required=True)
+        _configure_aws_oidc()
+        _configure_gcp_oidc()
+        return bounded_provider_probe(job_id)
     if not execution.allows_collection(job_id, os.environ.get("DENALI_DSN", "")):
         return
     execution.verify_database(os.environ)
@@ -534,7 +499,7 @@ def _after_collection_succeeded(
     _result: dict[str, object],
 ) -> None:
     """Refresh dependent source correlation and tenant-wide derived conclusions."""
-    if execution.mode == "standby":
+    if not execution.allows_existing_jobs:
         return
 
     from denali.store.repository import PostgresInventoryRepository
@@ -827,9 +792,19 @@ def collect_shasta_pilot_workspace() -> dict[str, object]:
     retries=0,
     **_region_options(),
 )
-def diagnose_shasta_pilot_workspace() -> dict[str, object]:
+def diagnose_shasta_pilot_workspace(read_only_diagnostic: bool = False) -> dict[str, object]:
     """Return only the failing Workspace authorization stage and HTTP statuses."""
 
+    if type(read_only_diagnostic) is not bool:
+        raise ValueError("diagnostic selector must be literal boolean")
+    if read_only_diagnostic:
+        if execution.mode not in {"active", "standby"}:
+            return {"stage": "configuration", "state": "unknown", "counts": {}}
+        execution.verify_database(os.environ, required=True)
+        _configure_gcp_oidc()
+        from denali.deployment_diagnostics import bounded_shasta_probe
+
+        return bounded_shasta_probe()
     execution.require_active()
     execution.verify_database(os.environ)
 
@@ -859,6 +834,22 @@ def migration_database_identity() -> dict:
 
 
 @app.function(
+    image=image, secrets=runtime_secrets, timeout=20, retries=0, **_region_options(),
+)
+def migration_runtime_safety() -> dict:
+    """No-network proof that this reviewed graph carries the nonexecuting fences."""
+    from denali.deployment_readiness import database_identity_from_environment
+
+    execution.verify_database(os.environ, required=execution.workspace == "transilience-dev")
+    return {
+        "protocol": 1, "identity": execution.public_identity(),
+        **database_identity_from_environment(),
+        "schema_preparation": execution.prepare_source_schema,
+        "runtime_fences": True,
+    }
+
+
+@app.function(
     image=image, secrets=runtime_secrets, timeout=60, retries=0, **_region_options(),
 )
 def migration_readiness_snapshot() -> dict:
@@ -866,6 +857,27 @@ def migration_readiness_snapshot() -> dict:
     from denali.deployment_readiness import snapshot_from_environment
 
     return snapshot_from_environment()
+
+
+@app.function(
+    image=image, secrets=runtime_secrets, timeout=25, retries=0, **_region_options(),
+)
+def migration_provider_probe_manifest() -> dict:
+    """Read exact active connection IDs only; no providers, tenant creation or jobs."""
+    execution.verify_database(os.environ, required=True)
+    from denali.deployment_diagnostics import provider_probe_manifest
+
+    return provider_probe_manifest()
+
+
+@app.function(
+    image=image, secrets=runtime_secrets, timeout=25, retries=0, **_region_options(),
+)
+def migration_handoff_snapshot() -> dict:
+    """Bounded full evidence fingerprints; no leases, callbacks or provider calls."""
+    from denali.deployment_readiness import handoff_snapshot_from_environment
+
+    return handoff_snapshot_from_environment()
 
 
 @app.function(
