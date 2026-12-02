@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 SCRIPT = Path(__file__).parents[1] / "scripts" / "deploy_modal_dev.sh"
@@ -41,21 +42,33 @@ printf 'jira-flag %s\n' "${DENALI_ENABLE_SHARED_JIRA_READS:-unset}" >>"${FAKE_CA
 """,
     )
     _executable(
-        bin_dir / "curl",
+        bin_dir / "python3",
         """#!/usr/bin/env bash
 set -euo pipefail
-printf 'curl %s\n' "$*" >>"${FAKE_CALL_LOG}"
-if [[ "$*" == *"--write-out"* ]]; then
-  printf '401'
-elif [[ "$*" == *"/openapi.json"* ]]; then
-  printf '%s' "${FAKE_OPENAPI}"
+if [[ "$*" == *"scripts/verify_modal_ingress.py"* ]]; then
+  if [[ "$*" == *"--preflight-only"* ]]; then
+    exec "${FAKE_PYTHON}" "$@"
+  fi
+  printf 'smoke %s\n' "$*" >>"${FAKE_CALL_LOG}"
+  if [[ "$*" == *"--include-development-routes"* ]]; then
+    "${FAKE_PYTHON}" -c '
+import json, os
+if "/v1/shared/connections" not in json.loads(os.environ["FAKE_OPENAPI"])["paths"]:
+    raise SystemExit("shared-connections route is absent from deployed OpenAPI")
+'
+  fi
+  exit 0
 fi
+exec "${FAKE_PYTHON}" "$@"
 """,
     )
     environment = {
         **os.environ,
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "FAKE_CALL_LOG": str(call_log),
+        "FAKE_PYTHON": sys.executable,
+        "DENALI_MODAL_API_PROXY_KEY": "wk-synthetic-deploy-test",
+        "DENALI_MODAL_API_PROXY_SECRET": "ws-synthetic-deploy-test",
         "FAKE_GIT_STATUS": "",
         "FAKE_HEAD_SHA": SHA,
         "FAKE_REPOSITORY_ROOT": str(SCRIPT.parents[1]),
@@ -135,10 +148,13 @@ def test_development_deploy_runs_checks_migration_deploy_and_smoke_tests(
     assert "modal run --env denali-dev modal_app.py::database_status" in calls
     assert "modal deploy --env denali-dev modal_app.py" in calls
     assert calls.count("jira-flag false\n") == 4
-    assert "https://transilience-denali-dev--denali-dev-api.modal.run/healthz" in calls
-    assert "https://transilience-denali-dev--denali-dev-api.modal.run/openapi.json" in calls
-    assert "https://denali-dev.transilience.cloud/api/healthz" in calls
-    assert "https://transilience-denali-dev--denali-dev-api.modal.run/v1/context" in calls
+    assert (
+        "smoke scripts/verify_modal_ingress.py --environment development "
+        "--modal-origin https://transilience-denali-dev--denali-dev-api.modal.run "
+        "--web-origin https://denali-dev.transilience.cloud --include-development-routes"
+    ) in calls
+    assert "wk-synthetic-deploy-test" not in calls
+    assert "ws-synthetic-deploy-test" not in calls
 
 
 def test_development_deploy_rejects_stale_backend_without_shared_route(tmp_path: Path) -> None:

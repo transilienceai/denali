@@ -77,6 +77,9 @@ jobs:
     env:
       MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
       MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+      # Dedicated web-function transport credentials, separate from deployment tokens.
+      DENALI_MODAL_API_PROXY_KEY: ${{ secrets.DENALI_MODAL_API_PROXY_KEY }}
+      DENALI_MODAL_API_PROXY_SECRET: ${{ secrets.DENALI_MODAL_API_PROXY_SECRET }}
       # Public, reviewed pilot config. Empty values keep the bridge disabled.
       DENALI_MODAL_SHARED_CONNECTIONS_ORIGIN: ${{ vars.DENALI_MODAL_SHARED_CONNECTIONS_ORIGIN }}
       DENALI_PLATFORM_ALLOWED_CLERK_ORG_IDS: ${{ vars.DENALI_PLATFORM_ALLOWED_CLERK_ORG_IDS }}

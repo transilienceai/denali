@@ -25,7 +25,11 @@ Clerk Organizations
   -> FastAPI JWT verification and active-organization resolution
 ```
 
-Vercel serves static frontend assets and proxies `/api/*` to the Modal origin. The browser attaches
+Vercel serves static frontend assets and proxies `/api/*` to the Modal origin. Its
+server-side rewrite adds an environment-specific Modal proxy credential. The
+Modal web function requires proxy authentication before requests reach FastAPI.
+This transport credential is separate from the Clerk session and cannot select
+an organization, establish membership or authorize a mutation. The browser attaches
 the current Clerk session token to every API request and does not know the Neon DSN, Clerk backend
 key, or provider integration secrets. Keeping the API same-origin gives the application one public
 domain for authenticated requests and provider callbacks.
@@ -169,7 +173,7 @@ not emit a custom `aud` claim. `CLERK_AUDIENCE` is therefore intentionally absen
 `denali-dev`; adding an application-specific audience would break other applications sharing that
 development instance.
 
-Vercel receives only:
+Vercel receives the following public configuration:
 
 | Variable | Purpose | Secret |
 | --- | --- | --- |
@@ -177,6 +181,15 @@ Vercel receives only:
 | `MODAL_API_ORIGIN` | Server-side rewrite target | No |
 | `VITE_POSTHOG_PROJECT_TOKEN` | Optional anonymous browser event ingestion | No; public project token |
 | `VITE_POSTHOG_HOST` | Optional PostHog ingestion origin | No |
+
+The approved server-only exception is `DENALI_MODAL_API_PROXY_KEY` and
+`DENALI_MODAL_API_PROXY_SECRET`. Vercel resolves these only in the outbound
+rewrite's `Modal-Key` and `Modal-Secret` request headers. They must never enter
+the Vite bundle, response headers, logs or the repository. Use a dedicated pair
+per environment, distinct from deployment API tokens and Denali's outbound
+Platform credential. The protected deployment environment has the matching pair
+only for transport smoke checks. See the
+[authenticated ingress runbook](../development/authenticated-modal-ingress.md).
 
 PostHog receives only sanitized browser usage metadata. Its random browser/session identifiers
 are not linked to Clerk users, Organizations, Denali tenants, or customer records. Page paths
@@ -274,7 +287,9 @@ are separate acceptance planes; one cannot stand in for the other.
 
 ## Consequences
 
-- Vercel is replaceable static delivery and routing, not a trusted backend or secret store.
+- Vercel is replaceable static delivery and routing. It holds only the dedicated
+  Modal ingress credential in addition to public configuration. FastAPI remains
+  the application authorization boundary and owns all customer data access.
 - Modal API containers may scale or restart without losing authoritative state.
 - Clerk Organization switching changes the server-resolved tenant without changing domain keys.
 - Neon stays compatible with the existing PostgreSQL repository and transaction semantics.

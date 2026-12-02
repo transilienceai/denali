@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "product": "denali",
+  "change": "no_external_change",
+  "reason": "Require Modal proxy authentication for Denali's ASGI API and add dedicated server-side Vercel request headers while preserving browser routes, Clerk authorization, provider callback state and capability schemas. The user explicitly limited this recovery to the web application and deferred direct Platform CLI/MCP transport acceptance.",
+  "capabilities": [],
+  "contract_files": [],
+  "documentation_files": [],
+  "test_files": [],
+  "cli": {
+    "impact": "none",
+    "reason": "No client commands, schemas or login scopes are changed. Direct CLI/MCP transport compatibility requires a separate server-side Platform enhancement and is explicitly deferred by the user."
+  },
+  "gateway": {
+    "impact": "none",
+    "reason": "No Platform implementation is included in this application-only recovery. Existing delegated receiver authorization remains unchanged; authenticated direct transport is a separately tracked follow-up."
+  }
+}

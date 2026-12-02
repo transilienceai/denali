@@ -74,6 +74,11 @@ if [[ -n "${shared_origin}" || -n "${allowed_orgs}" ]]; then
   fi
 fi
 
+# Fail before migrations or deployment if dedicated ingress credentials are unavailable.
+python3 scripts/verify_modal_ingress.py --environment production \
+  --modal-origin "${production_modal_origin}" --web-origin "${production_web_origin}" \
+  --preflight-only
+
 required_configuration_groups="core,aws,azure,entra,gcp,google_workspace,github,azure_repos"
 modal run --env "${prod_modal_environment}" modal_app.py::configuration_status \
   --required-groups "${required_configuration_groups}"
@@ -81,17 +86,7 @@ modal run --env "${prod_modal_environment}" modal_app.py::migrate_database
 modal run --env "${prod_modal_environment}" modal_app.py::database_status
 modal deploy --env "${prod_modal_environment}" modal_app.py
 
-curl --fail --silent --show-error --retry 6 --retry-delay 5 --retry-all-errors \
-  "${production_modal_origin}/healthz" >/dev/null
-curl --fail --silent --show-error --retry 6 --retry-delay 5 --retry-all-errors \
-  "${production_web_origin}/api/healthz" >/dev/null
-context_status="$(
-  curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
-    "${production_modal_origin}/v1/context"
-)"
-if [[ "${context_status}" != "401" ]]; then
-  echo "Production authorization smoke check failed: expected 401, received ${context_status}." >&2
-  exit 1
-fi
+python3 scripts/verify_modal_ingress.py --environment production \
+  --modal-origin "${production_modal_origin}" --web-origin "${production_web_origin}"
 
 echo "Production smoke checks passed for commit ${head_sha}."

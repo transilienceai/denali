@@ -639,7 +639,7 @@ def _dispatch_resource_write(request_id: str) -> str:
     timeout=300,
     **_region_options(),
 )
-@modal.asgi_app()
+@modal.asgi_app(requires_proxy_auth=True)
 def api():
     from denali.api.app import create_app
 
