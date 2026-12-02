@@ -63,10 +63,16 @@ changing or diagnosing the shared Clerk, Vercel, Modal, or Neon development envi
 
 ## Secrets and provider identity
 
-- Vercel may receive only public frontend/server configuration, currently
+- Vercel may receive public frontend/server configuration, currently
   `VITE_CLERK_PUBLISHABLE_KEY`, `MODAL_API_ORIGIN`, and optional
   `VITE_POSTHOG_PROJECT_TOKEN`/`VITE_POSTHOG_HOST` for anonymous browser analytics.
   The PostHog token must be the public project ingestion token, never a personal API key.
+  The approved exception is `DENALI_MODAL_API_PROXY_KEY` and
+  `DENALI_MODAL_API_PROXY_SECRET` for the server-side API rewrite only. Keep these
+  environment-specific Modal transport credentials out of `VITE_*`, frontend code,
+  static assets, response headers, logs and repository files. Clerk remains the
+  application authorization boundary. Never disable Modal proxy authentication
+  or relax the environment's endpoint policy to recover a deployment.
 - Vercel Production uses the Clerk production instance, the `denali-production` Modal app, and
   production Neon. Vercel Preview uses the Clerk development instance, the isolated `denali-dev`
   Modal app, and an isolated Neon `denali-dev` branch/database. Never route a development Clerk

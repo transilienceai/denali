@@ -160,9 +160,12 @@ dependencies still install inside the declared Modal image, not through the depl
 
 ### Required smoke checks
 
-- Direct Modal `/healthz` returns `200` and `status=ready`.
+- Direct anonymous Modal `/healthz` returns `401`. The same request with the
+  environment-specific Modal proxy credential returns `200` and `status=ready`.
 - `https://denali.transilience.cloud/api/healthz` returns `200` through Vercel.
-- Direct unauthenticated `/v1/context` returns `401`.
+- Direct `/v1/context` with Modal transport credentials and no Clerk session
+  returns the application's JSON `401`. Same-origin `/api/v1/context` without a
+  Clerk session also returns the application's JSON `401`.
 - For auth, callback, or provider changes, complete the relevant authenticated/manual acceptance
   without exposing tokens or secrets.
 

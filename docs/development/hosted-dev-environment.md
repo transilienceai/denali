@@ -28,6 +28,14 @@ VITE_CLERK_PUBLISHABLE_KEY=<matching Clerk development pk_test_... key>
 MODAL_API_ORIGIN=https://transilience-denali-dev--denali-dev-api.modal.run
 ```
 
+Authenticated Modal ingress additionally requires an isolated development
+`DENALI_MODAL_API_PROXY_KEY` / `DENALI_MODAL_API_PROXY_SECRET` pair in Vercel's
+Preview/custom-development target and in the protected `denali-dev` GitHub
+environment. These are server-only transport credentials, never `VITE_*`
+variables. Do not use the production pair in Preview. Provision the matching
+pair before deploying the authenticated API to development. See
+[authenticated ingress](authenticated-modal-ingress.md).
+
 The publishable key is public configuration, but keep the Clerk secret key, JWT PEM, Neon DSNs,
 and provider credentials in Modal Secrets. Never create a `VITE_*` secret.
 
@@ -147,9 +155,11 @@ change needs a manually dispatched Modal development workflow, not a Vercel rebu
 
 Check the boundaries in this order:
 
-1. Direct Modal `GET /healthz` returns `200` and `status=ready`.
+1. Direct anonymous Modal `GET /healthz` returns `401`. With the development
+   Modal proxy credential it returns `200` and `status=ready`.
 2. `GET https://denali-dev.transilience.cloud/api/healthz` returns `200` through Vercel.
-3. An unauthenticated `GET /api/v1/context` returns `401`.
+3. Without a Clerk session, both `GET /api/v1/context` and the direct Modal
+   context request with transport credentials return the application's JSON `401`.
 4. A signed-in user with an active development Organization receives `200` from
    `/api/v1/context`.
 5. Reload the application and confirm inventory, findings, connections, issues, detections,

@@ -47,31 +47,18 @@ fi
 development_modal_origin="${DENALI_DEVELOPMENT_MODAL_ORIGIN:-https://transilience-denali-dev--denali-dev-api.modal.run}"
 development_web_origin="${DENALI_DEVELOPMENT_WEB_ORIGIN:-https://denali-dev.transilience.cloud}"
 
+# Fail before migrations or deployment if dedicated ingress credentials are unavailable.
+python3 scripts/verify_modal_ingress.py --environment development \
+  --modal-origin "${development_modal_origin}" --web-origin "${development_web_origin}" \
+  --preflight-only
+
 modal run --env "${dev_modal_environment}" modal_app.py::configuration_status
 modal run --env "${dev_modal_environment}" modal_app.py::migrate_database
 modal run --env "${dev_modal_environment}" modal_app.py::database_status
 modal deploy --env "${dev_modal_environment}" modal_app.py
 
-curl --fail --silent --show-error --retry 6 --retry-delay 5 --retry-all-errors \
-  "${development_modal_origin}/healthz" >/dev/null
-curl --fail --silent --show-error --retry 6 --retry-delay 5 --retry-all-errors \
-  "${development_modal_origin}/openapi.json" | python3 -c '
-import json
-import sys
-
-paths = json.load(sys.stdin)["paths"]
-if "/v1/shared/connections" not in paths:
-    raise SystemExit("Development shared-connections route is absent from deployed OpenAPI")
-'
-curl --fail --silent --show-error --retry 6 --retry-delay 5 --retry-all-errors \
-  "${development_web_origin}/api/healthz" >/dev/null
-context_status="$(
-  curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
-    "${development_modal_origin}/v1/context"
-)"
-if [[ "${context_status}" != "401" ]]; then
-  echo "Development authorization smoke check failed: expected 401, received ${context_status}." >&2
-  exit 1
-fi
+python3 scripts/verify_modal_ingress.py --environment development \
+  --modal-origin "${development_modal_origin}" --web-origin "${development_web_origin}" \
+  --include-development-routes
 
 echo "Development smoke checks passed for commit ${head_sha}."
