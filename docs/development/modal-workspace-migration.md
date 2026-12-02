@@ -63,6 +63,14 @@ Changing a local active Modal profile cannot change this contract.
 4. Reconcile reviewed development code through the normal branch/PR process.
    `dev` must contain the migration release before a protected development run.
    Do not overwrite diverged development history or deploy feature code.
+   Before promoting a stopped development source, set the protected `denali-dev`
+   GitHub environment variable `DENALI_DEVELOPMENT_EXECUTION_MODE=standby`.
+   The automatic push deployment then stages without migrations, schedulers or
+   provider jobs. Explicit workflow dispatch inputs take precedence; use the
+   pinned source-only schema-preparation dispatch after staging. Restore the
+   variable to `active` only after the approved ownership/acceptance handoff.
+   An absent variable preserves ordinary active development releases. Production
+   never reads this development-only selector.
 5. From a clean checkout of the exact reviewed ref, run `stage --apply` below.
    This uses only correlated protected workflow dispatches. A stopped development
    source bootstraps in standby; a running source stays active. Production
