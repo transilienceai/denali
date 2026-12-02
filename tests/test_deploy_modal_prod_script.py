@@ -347,7 +347,7 @@ def test_new_owner_push_uses_persistent_database_pin_and_its_own_deployment_pair
     assert result.returncode == 0, result.stderr
     calls = (tmp_path / "calls.log").read_text()
     assert "modal run --env denali-prod modal_app.py::migrate_database" in calls
-    assert f"--tag denali-active-{SHA}" in calls
+    assert f"--tag dn-a-{SHA}" in calls
     assert f"deployment transilience-dev denali-prod denali-production active {SHA}" in calls
 
 
