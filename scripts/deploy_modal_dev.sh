@@ -58,6 +58,8 @@ case "${DENALI_DEPLOYMENT_EXECUTION_MODE}" in
   active|draining|standby|canary) ;;
   *) echo "Refusing unreviewed deployment execution mode." >&2; exit 2 ;;
 esac
+deployment_tag="$(python3 scripts/modal_deployment_tags.py \
+  --mode "${DENALI_DEPLOYMENT_EXECUTION_MODE}" --revision "${head_sha}")"
 export DENALI_DEPLOYMENT_PREPARE_SOURCE_SCHEMA="${DENALI_DEPLOYMENT_PREPARE_SOURCE_SCHEMA-false}"
 case "${DENALI_DEPLOYMENT_PREPARE_SOURCE_SCHEMA}" in
   true|false) ;;
@@ -153,7 +155,7 @@ if [[ "${DENALI_DEPLOYMENT_EXECUTION_MODE}" == "active" ]]; then
   run_modal run --env "${dev_modal_environment}" modal_app.py::database_status
 fi
 run_modal deploy --env "${dev_modal_environment}" modal_app.py \
-  --tag "denali-${DENALI_DEPLOYMENT_EXECUTION_MODE}-${head_sha}"
+  --tag "${deployment_tag}"
 
 python3 scripts/verify_modal_ingress.py --environment development \
   --modal-origin "${development_modal_origin}" --web-origin "${development_web_origin}" \

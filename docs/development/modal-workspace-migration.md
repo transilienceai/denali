@@ -365,6 +365,13 @@ reviewed ancestor SHAs, matching database/runtime fences, no schedules and zero
 Function input/backlog counts. Missing history, credentials or metadata blocks
 release rather than silently assuming safety.
 
+All deployment producers and history checks use `scripts/modal_deployment_tags.py`.
+Tags are `dn-a-FULL_SHA` (active), `dn-s-FULL_SHA` (standby),
+`dn-d-FULL_SHA` (draining), or `dn-c-FULL_SHA` (canary). Each is 45 characters,
+within Modal's 50-character deployment-tag limit, and retains the entire
+40-character reviewed commit SHA. History proof rejects unknown modes, truncated
+SHAs and unrecognized tags; shortening a tag never relaxes ownership checks.
+
 ## Verification and release evidence
 
 Run full Python, Ruff, frontend install/tests/build and disposable PostgreSQL

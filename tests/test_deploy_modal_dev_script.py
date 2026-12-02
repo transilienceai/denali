@@ -263,7 +263,7 @@ def test_explicit_pinned_development_source_preparation_runs_only_schema_migrati
     ) in calls
     assert (
         "schema-preparation deploy --profile transilience --env denali-dev modal_app.py "
-        f"--tag denali-standby-{SHA} false"
+        f"--tag dn-s-{SHA} false"
     ) in calls
 
 

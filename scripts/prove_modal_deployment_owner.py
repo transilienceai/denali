@@ -11,6 +11,7 @@ import subprocess
 import sys
 from collections.abc import Mapping
 
+from modal_deployment_tags import parse_deployment_tag
 from modal_deployment_targets import deployment_target, verify_authenticated_workspace
 from modal_migration_preflight import PROFILE_OVERRIDES
 
@@ -166,15 +167,19 @@ class Access:
             raise DeploymentProofError("opposite standby history is unavailable")
         revisions = {}
         for entry in history:
-            match = re.fullmatch(r"denali-standby-([0-9a-f]{40})", str(
-                entry.get("tag", "") if isinstance(entry, dict) else ""
-            ))
-            if match is None:
+            try:
+                mode, revision = parse_deployment_tag(str(
+                    entry.get("tag", "") if isinstance(entry, dict) else ""
+                ))
+            except ValueError:
+                raise DeploymentProofError(
+                    "opposite standby has an unverified execution history"
+                ) from None
+            if mode != "standby":
                 raise DeploymentProofError("opposite standby has an unverified execution history")
             version = re.fullmatch(r"v([1-9][0-9]*)", str(entry.get("version", "")))
             if version is None or int(version.group(1)) in revisions:
                 raise DeploymentProofError("opposite standby deployment history is incomplete")
-            revision = match.group(1)
             result = self.run(["git", "merge-base", "--is-ancestor", revision, "HEAD"],
                               capture_output=True, text=True, timeout=25, check=False)
             if result.returncode:
