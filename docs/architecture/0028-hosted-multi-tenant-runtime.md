@@ -284,7 +284,9 @@ source App, verify its reviewed revision/history and protected database identity
 and retain same-origin callbacks, Clerk authorization and Modal proxy
 authentication. They require only source credentials. Production remains active;
 development currently remains standby and defaults to standby if its protected
-mode configuration is missing. This cleanup does not promote or activate `dev`.
+mode configuration is missing. The main cleanup PR does not push or activate
+`dev`; a subsequent reviewed standby promotion updates its release guards
+without activating development work.
 
 Deployment-local read-only/standby fences and explicit database pins remain
 useful safeguards. Private source identity/readiness diagnostics remain bounded

@@ -12,8 +12,10 @@ plan. Historical implementation and reviews remain in Git history (PRs 134–142
 | Production | `transilience` | `denali-prod` / `denali-production` | `active` |
 | Development | `transilience` | `denali-dev` / `denali-dev` | Protected configured mode, currently `standby` |
 
-The source development App stays in its existing standby state. This cleanup
-neither promotes `dev` nor activates development producers. A future decision to
+The source development App stays in its existing standby state. This main PR
+neither pushes `dev` nor activates development producers. After production is
+accepted, a separate reviewed main-to-dev promotion must install the same
+source-only release guards while retaining standby. A future decision to
 resume ordinary active development requires separate explicit intent and an
 approved protected configuration/release operation. Missing development mode
 configuration defaults to standby.
@@ -109,6 +111,10 @@ without importing Modal or accessing credentials/resources.
 
 Merge only after required checks and review, then use the existing protected
 production workflow for the exact merged SHA. Record source identity/revision,
-public health and Clerk-boundary smoke results. Do not promote `dev` or execute
-any retired migration command. A code rollback uses an approved reviewed release;
+public health and Clerk-boundary smoke results. Then use a separate reviewed
+main-to-dev promotion PR so future development releases also stop requiring
+removed destination credentials. Keep its protected mode at standby, verify the
+reviewed main tree and both histories, and never directly push `dev`, activate
+development work, prepare its schema in standby or execute a retired migration
+command. A code rollback uses an approved reviewed release;
 it must not recreate destination credentials or revive the cancelled workflow.
