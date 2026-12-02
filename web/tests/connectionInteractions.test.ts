@@ -125,7 +125,7 @@ after(async () => {
   }
 });
 
-function Harness({ initialConnections = [], initialQuery = { new: "1", provider: "github" }, canWrite = true, onChangedOverride }: { initialConnections?: Connection[]; initialQuery?: Record<string, string>; canWrite?: boolean; onChangedOverride?: () => Promise<void> }) {
+function Harness({ initialConnections = [], initialQuery = { new: "1", provider: "github" }, canWrite = true, temporaryReadOnly = false, onChangedOverride }: { initialConnections?: Connection[]; initialQuery?: Record<string, string>; canWrite?: boolean; temporaryReadOnly?: boolean; onChangedOverride?: () => Promise<void> }) {
   const [rows, setRows] = useState(initialConnections);
   const [query, setQuery] = useState(initialQuery);
   const update = (values: Record<string, string | null | undefined>) => setQuery((previous) => {
@@ -137,7 +137,7 @@ function Harness({ initialConnections = [], initialQuery = { new: "1", provider:
     return next;
   });
   return createElement(Page, {
-    connections: rows, selectedId: query.connection, showCreate: query.new === "1" || Boolean(query.onboarding), canWrite,
+    connections: rows, selectedId: query.connection, showCreate: query.new === "1" || Boolean(query.onboarding), canWrite, temporaryReadOnly,
     navigation: { values: query, set: (key, value, defaultValue = "") => update({ [key]: value === defaultValue ? null : value }), clear: (keys) => update(Object.fromEntries(keys.map((key) => [key, null]))), update },
     onSelect: (id) => setQuery(id ? { connection: id } : {}),
     onShowCreate: (visible) => update({ new: visible ? "1" : null, manage: null, onboarding: null }),
@@ -261,6 +261,18 @@ test("read-only members cannot open connector creation or manage shared access",
   assert.equal(container.querySelector('[aria-label="Connect an evidence source"]'), null);
   assert.ok(![...container.querySelectorAll("button")].some((element) => /Add connection|Manage access and selected resources/.test(element.textContent ?? "")));
   assert.equal(calls.github, 0);
+  assert.equal(calls.native, 0);
+});
+
+test("temporary update preserves read-only action semantics without claiming a member role", async () => {
+  await mount({ initialConnections: [azureAttached], initialQuery: { connection: azureAttached.id }, canWrite: false, temporaryReadOnly: true });
+  assert.match(container.textContent ?? "", /Connection changes are paused while the update is verified/);
+  assert.doesNotMatch(container.textContent ?? "", /Read-only organization role|Organization administrators manage setup/);
+  const detail = container.querySelector<HTMLElement>('[aria-label="Connection details"]')!;
+  const buttons = [...detail.querySelectorAll<HTMLButtonElement>("button")];
+  assert.ok(buttons.length > 0 && buttons.every((button) => button.disabled));
+  await click(button("Disconnect from Denali"));
+  assert.deepEqual(calls.localDisable, []);
   assert.equal(calls.native, 0);
 });
 
