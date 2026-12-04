@@ -17,3 +17,6 @@ node_modules/
 .vite/
 *.tsbuildinfo
 .vercel
+
+# Local sales enablement artifacts
+docs/product/denali-sales-demo-deck-brief.md
