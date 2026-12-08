@@ -4,6 +4,15 @@ This is the operator and coding-agent runbook for Denali's shared hosted develop
 Use it for Vercel previews, the stable development domain, authentication failures, Modal
 development deployment, and Neon development data. It does not authorize a production change.
 
+The proposed workspace move was cancelled. Denali stays in `transilience`.
+The source development App is currently standby. The main cleanup PR does not
+push `dev` or start development work. After production acceptance, use a separate
+reviewed main-to-dev promotion to install the same source-only release guards
+while keeping standby. The protected `DENALI_DEVELOPMENT_EXECUTION_MODE`
+selector remains standby and defaults to standby when missing. Resuming active
+development requires a separately approved configuration/release operation.
+See the [cancellation record](modal-workspace-migration.md).
+
 ## Live environment contract
 
 | Boundary | Development value |
@@ -21,15 +30,29 @@ The request path remains browser -> Vercel -> same-origin `/api/*` rewrite -> Mo
 Neon. The browser must never call Modal or Neon directly. Development identity, application
 secrets, and data must never cross into production.
 
-Vercel receives only these two values for Preview and the custom `denali-dev` environment:
+Vercel requires these public values for Preview and the custom `denali-dev` environment:
 
 ```text
 VITE_CLERK_PUBLISHABLE_KEY=<matching Clerk development pk_test_... key>
 MODAL_API_ORIGIN=https://transilience-denali-dev--denali-dev-api.modal.run
 ```
 
+Authenticated Modal ingress additionally requires an isolated development
+`DENALI_MODAL_API_PROXY_KEY` / `DENALI_MODAL_API_PROXY_SECRET` pair in Vercel's
+Preview/custom-development target and in the protected `denali-dev` GitHub
+environment. These are server-only transport credentials, never `VITE_*`
+variables. Do not use the production pair in Preview. Provision the matching
+pair before deploying the authenticated API to development. See
+[authenticated ingress](authenticated-modal-ingress.md).
+
 The publishable key is public configuration, but keep the Clerk secret key, JWT PEM, Neon DSNs,
 and provider credentials in Modal Secrets. Never create a `VITE_*` secret.
+
+Optional anonymous PostHog usage capture also accepts public `VITE_POSTHOG_PROJECT_TOKEN` and
+`VITE_POSTHOG_HOST`. Configure each Vercel environment intentionally, or leave the project token
+unset to disable capture. Use only a public project ingestion token; a personal API key never
+belongs in the browser. See [product analytics](product-analytics.md) for configuration and
+verification.
 
 ## Clerk development contract
 
@@ -50,6 +73,13 @@ back in at the stable development domain so Clerk issues a fresh token.
 Clerk development users and Organizations are separate from production. A successful production
 login does not create the same user, Organization, membership, or Denali tenant mapping in
 development.
+
+Denali-generated Organization invitations include the environment's `DENALI_WEB_URL` as Clerk's
+`redirect_url`; Denali's sign-in form also returns to the Denali origin. Keep that URL on the
+correct development or production domain. Invitation links sent before this behavior was
+deployed retain their old destination. Revoke and resend those invitations from Denali's Members
+tab. For accounts created directly with a password, give the user the matching Denali URL as the
+sign-in entrypoint; the shared Clerk Account Portal is not a Denali-specific login URL.
 
 ## Modal development contract
 
@@ -78,6 +108,14 @@ DENALI_MIGRATION_DSN
 `DENALI_DSN` uses the pooled Neon endpoint. `DENALI_MIGRATION_DSN` uses the direct endpoint and is
 used only by the explicit migration function. Both must identify the isolated development
 database and role, never production.
+
+For the opt-in shared-connections pilot, the dev deploy supplies the public platform origin
+through a deployment-scoped Modal configuration Secret on every Denali function. Keep the
+`DENALI_MODAL_SHARED_CONNECTIONS_ORIGIN` deploy-shell value pointed at the isolated platform
+development API. The existing core Secret holds `DENALI_PLATFORM_MACHINE_SECRET_KEY`; do not
+overwrite it just to add the public origin. Every function mounts this configuration object so
+the dependency graph remains stable when Modal re-imports the module inside containers and
+background workers import the API module.
 
 ## Automatic development deployment
 
@@ -133,9 +171,11 @@ change needs a manually dispatched Modal development workflow, not a Vercel rebu
 
 Check the boundaries in this order:
 
-1. Direct Modal `GET /healthz` returns `200` and `status=ready`.
+1. Direct anonymous Modal `GET /healthz` returns `401`. With the development
+   Modal proxy credential it returns `200` and `status=ready`.
 2. `GET https://denali-dev.transilience.cloud/api/healthz` returns `200` through Vercel.
-3. An unauthenticated `GET /api/v1/context` returns `401`.
+3. Without a Clerk session, both `GET /api/v1/context` and the direct Modal
+   context request with transport credentials return the application's JSON `401`.
 4. A signed-in user with an active development Organization receives `200` from
    `/api/v1/context`.
 5. Reload the application and confirm inventory, findings, connections, issues, detections,

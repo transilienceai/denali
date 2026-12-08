@@ -26,6 +26,7 @@ class ClerkOrganizationAdmin(Protocol):
         inviter_user_id: str,
         email: str,
         role: str,
+        redirect_url: str,
     ) -> str: ...
 
     def create_user_and_membership(
@@ -63,6 +64,7 @@ class ClerkBackendOrganizationAdmin:
         inviter_user_id: str,
         email: str,
         role: str,
+        redirect_url: str,
     ) -> str:
         try:
             invitation = self._client.organization_invitations.create(
@@ -70,6 +72,7 @@ class ClerkBackendOrganizationAdmin:
                 inviter_user_id=inviter_user_id,
                 email_address=email,
                 role=role,
+                redirect_url=redirect_url,
                 notify=True,
             )
         except Exception as error:

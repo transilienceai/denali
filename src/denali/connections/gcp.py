@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any, Protocol
+
+from denali.connections.gcp_credentials import (
+    credential_for_gcp_reference,
+    validate_gcp_credential_reference,
+)
 
 GCP_SCOPE_VERTEX_AI = "gcp.vertex_ai"
 GCP_SCOPE_AGENT_BUILDER = "gcp.agent_builder"
@@ -142,19 +147,29 @@ class GcpConnectionValidator:
         self,
         credential_factory: CredentialFactory | None = None,
         request: GcpRequest | None = None,
+        shared_reader_factory: Callable[[dict[str, Any]], Any] | None = None,
     ):
-        self._credential_factory = credential_factory or _default_credential
+        self._credential_factory = credential_factory
         self._request = request
+        self._shared_reader_factory = shared_reader_factory
 
     def validate(self, connection: dict[str, Any]) -> dict[str, Any]:
+        if connection.get("credential_type") == "platform_shared_gcp":
+            return self._validate_shared(connection)
         started_at = datetime.now(UTC)
         configuration = connection["configuration"]
         projects = configuration.get("projects", [])
         if not projects:
             return _credential_failure(connection, started_at, "projects_not_selected")
-        principal_email = connection["credential_reference"]["principal_email"]
+        reference = connection["credential_reference"]
+        principal_email = reference["principal_email"]
         try:
-            credential = self._credential_factory(principal_email)
+            validate_gcp_credential_reference(reference)
+            credential = (
+                self._credential_factory(principal_email)
+                if self._credential_factory is not None
+                else authorized_gcp_credential(principal_email, credential_reference=reference)
+            )
             request = self._request or _authorized_request(credential)
         except Exception as error:
             return _credential_failure(connection, started_at, _gcp_error_code(error))
@@ -220,6 +235,59 @@ class GcpConnectionValidator:
             "account_id_observed": ",".join(sorted(observed_projects)) or None,
             "results": results,
             "summary": summary,
+        }
+
+    def _validate_shared(self, connection: dict[str, Any]) -> dict[str, Any]:
+        from denali.integrations.shared_gcp import OPERATIONS, SharedGcpReader
+
+        started_at = datetime.now(UTC)
+        try:
+            reader = (self._shared_reader_factory or SharedGcpReader)(connection)
+        except Exception as error:
+            return _credential_failure(connection, started_at, _gcp_error_code(error))
+        results: list[dict[str, Any]] = []
+        for project in reader.projects:
+            for scope in connection["declared_scopes"]:
+                try:
+                    # Platform rechecks current app entitlement, org, active connection,
+                    # immutable project binding, and this scope on every fixed read.
+                    reader.read(project["id"], OPERATIONS[scope], page_size=1)
+                    state = "passed"
+                except Exception:
+                    state = "failed"
+                for plane in gcp_coverage_plan([scope], [project]):
+                    results.append(
+                        {
+                            **{
+                                key: plane[key]
+                                for key in (
+                                    "scope",
+                                    "plane",
+                                    "label",
+                                    "region",
+                                    "project_id",
+                                    "project_number",
+                                )
+                            },
+                            "state": state,
+                            "detail": "Platform project-bound metadata read succeeded."
+                            if state == "passed"
+                            else "Platform project-bound metadata read failed.",
+                        }
+                    )
+        failed = sum(row["state"] == "failed" for row in results)
+        passed = len(results) - failed
+        return {
+            "started_at": started_at,
+            "completed_at": datetime.now(UTC),
+            "health_state": "healthy" if not failed else "partial" if passed else "unhealthy",
+            "credential_state": "passed" if passed else "failed",
+            "account_id_observed": ",".join(p["id"] for p in reader.projects) if passed else None,
+            "results": results,
+            "summary": (
+                f"Platform metadata reads: {passed} passed, {failed} failed; "
+                "collection is separate."
+            ),
         }
 
     def _validate_plane(
@@ -316,7 +384,7 @@ def _credential_failure(
                 "detail": "Not attempted because credential or project binding failed.",
                 **({"project_id": item["project_id"]} if item.get("project_id") else {}),
             }
-            for item in connection["coverage_plan"]
+            for item in connection.get("coverage_plan", [])
         ],
         "summary": f"Unable to validate the Google Cloud connection ({code}).",
     }
@@ -411,13 +479,25 @@ def _authorized_request(credential: GcpCredential) -> GcpRequest:
     return AuthorizedSession(credential).request
 
 
-def authorized_gcp_request(principal_email: str) -> GcpRequest:
+def authorized_gcp_request(
+    principal_email: str, *, credential_reference: Mapping[str, Any] | None = None
+) -> GcpRequest:
     """Create the bounded authorized request callable for one connection principal."""
 
-    return _authorized_request(authorized_gcp_credential(principal_email))
+    if credential_reference is None:
+        return _authorized_request(authorized_gcp_credential(principal_email))
+    return _authorized_request(
+        authorized_gcp_credential(principal_email, credential_reference=credential_reference)
+    )
 
 
-def authorized_gcp_credential(principal_email: str) -> GcpCredential:
+def authorized_gcp_credential(
+    principal_email: str, *, credential_reference: Mapping[str, Any] | None = None
+) -> GcpCredential:
     """Create credentials impersonating one configured Denali reader principal."""
 
-    return _default_credential(principal_email)
+    if credential_reference is None or "operator_credential_profile" not in credential_reference:
+        return _default_credential(principal_email)
+    if credential_reference.get("principal_email") != principal_email:
+        raise ValueError("Native Google Cloud reader does not match its credential reference")
+    return credential_for_gcp_reference(credential_reference)

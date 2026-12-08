@@ -38,7 +38,7 @@ def _safe_google_error(error: Exception) -> dict[str, str]:
     }
 
 
-def diagnose_pilot_workspace() -> dict[str, object]:
+def diagnose_pilot_workspace(*, probe_index: int | None = None) -> dict[str, object]:
     """Probe fixed Workspace read planes from the deployed app without returning data."""
 
     from datetime import UTC, datetime, timedelta
@@ -53,7 +53,7 @@ def diagnose_pilot_workspace() -> dict[str, object]:
         return {"stage": "adc_configuration", "state": "missing"}
     tenant_id = str(UUID(os.environ["DENALI_SHASTA_WORKSPACE_TENANT_ID"]))
     connection_id = str(UUID(os.environ["DENALI_SHASTA_WORKSPACE_CONNECTION_ID"]))
-    repository = PostgresInventoryRepository(os.environ["DENALI_DSN"])
+    repository = PostgresInventoryRepository(os.environ["DENALI_DSN"], read_only=True)
     connection = repository.get_connection_validation_target(tenant_id, connection_id)
     if not connection or connection["lifecycle_state"] != "active":
         return {"stage": "connection", "state": "unavailable"}
@@ -84,6 +84,10 @@ def diagnose_pilot_workspace() -> dict[str, object]:
          "/admin/reports/v1/activity/users/all/applications/admin",
          {"startTime": start.isoformat(), "endTime": now.isoformat(), "maxResults": "1"}),
     )
+    if probe_index is not None:
+        if type(probe_index) is not int or not 0 <= probe_index < len(probes):
+            return {"stage": "configuration", "state": "unknown"}
+        probes = (probes[probe_index],)
     results: dict[str, int] = {}
     for capability, scope, path, params in probes:
         try:

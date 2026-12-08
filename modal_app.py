@@ -2,17 +2,63 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 
 import modal
 
-APP_NAME = os.environ.get("DENALI_MODAL_APP_NAME", "denali-production")
-SECRET_NAME = os.environ.get("DENALI_MODAL_SECRET_NAME", "denali-production")
-PROVIDER_SECRET_NAME = os.environ.get(
-    "DENALI_MODAL_PROVIDER_SECRET_NAME", "denali-github-provider"
+from denali.deployment_execution import DeploymentExecution
+from denali.native_connection_settings_config import native_enrollment
+from denali.worker_limits import (
+    COLLECTION_WORKER_TIMEOUT_SECONDS,
+    VALIDATION_WORKER_TIMEOUT_SECONDS,
+    VULNERABILITY_IMPORT_WORKER_TIMEOUT_SECONDS,
 )
+
+APP_NAME = os.environ.get("DENALI_MODAL_APP_NAME", os.environ.get(
+    "DENALI_DEPLOYMENT_APP",
+    "denali-dev" if os.environ.get("MODAL_ENVIRONMENT") == "denali-dev" else "denali-production",
+))
+SECRET_NAME = os.environ.get("DENALI_MODAL_SECRET_NAME", os.environ.get(
+    "DENALI_DEPLOYMENT_CORE_SECRET", "denali-dev" if APP_NAME == "denali-dev" else "custom-secret",
+))
+PROVIDER_SECRET_NAME = os.environ.get("DENALI_MODAL_PROVIDER_SECRET_NAME", os.environ.get(
+    "DENALI_DEPLOYMENT_PROVIDER_SECRET", "denali-github-provider",
+))
 SHASTA_BRIDGE_SECRET_NAME = "shasta-denali-bridge"
+execution = DeploymentExecution.from_environment(os.environ, app_name=APP_NAME)
+if execution.app != APP_NAME:
+    raise ValueError("deployment graph app differs from its pinned identity")
+
+# This public deployment selector is copied into every function's runtime
+# environment. Container imports do not inherit the deploy shell's variables.
+shared_jira_reads_flag = os.environ.get("DENALI_ENABLE_SHARED_JIRA_READS", "false")
+if shared_jira_reads_flag not in {"true", "false"}:
+    raise ValueError("DENALI_ENABLE_SHARED_JIRA_READS must be true or false")
+native_settings_publish_flag = os.environ.get(
+    "DENALI_NATIVE_CONNECTION_SETTINGS_PUBLISH_ENABLED", "false",
+)
+if native_settings_publish_flag not in {"true", "false"}:
+    raise ValueError("DENALI_NATIVE_CONNECTION_SETTINGS_PUBLISH_ENABLED must be true or false")
+native_settings_source = os.environ.get("DENALI_NATIVE_CONNECTION_SETTINGS_SOURCE", "database")
+if native_settings_source not in {"database", "clerk"}:
+    raise ValueError("DENALI_NATIVE_CONNECTION_SETTINGS_SOURCE must be database or clerk")
+if native_settings_source == "clerk":
+    if native_settings_publish_flag != "true":
+        raise ValueError("native Clerk lookup requires enabled publication")
+    if os.environ.get("MODAL_ENVIRONMENT", "") not in {"", "denali-prod", "denali-dev"}:
+        raise ValueError("native Clerk lookup requires a recognized Modal environment")
+    native_enrollment(os.environ)
+native_settings_environment = {
+    "denali-prod": "production", "denali-dev": "development",
+}.get(os.environ.get("MODAL_ENVIRONMENT", ""))
+if native_settings_environment is None:
+    # Deploy-shell app names are absent during remote module re-import. The
+    # actual Modal environment must take precedence when rebuilding this graph.
+    native_settings_environment = (
+        "production" if APP_NAME == "denali-production" else "development"
+    )
 
 image = (
     modal.Image.debian_slim(python_version="3.12")
@@ -21,20 +67,170 @@ image = (
     .add_local_dir("src", remote_path="/opt/denali/src", copy=True)
     .run_commands("pip install '/opt/denali[api,aws,azure,gcp,github,hosted]'")
 )
+# Modal re-imports this module inside each container without deploy-shell variables.
+# Keep every function's dependency graph identical locally and remotely. Workers
+# also import the API module, so they need this public origin alongside the
+# machine key in the core Modal Secret even though only the API calls it.
+shared_connections_origin = os.environ.get("DENALI_MODAL_SHARED_CONNECTIONS_ORIGIN")
+if shared_connections_origin is None and os.environ.get("MODAL_IS_REMOTE") == "1":
+    shared_connections_origin = os.environ.get("DENALI_PLATFORM_CONNECTIONS_ORIGIN")
+shared_connections_allowed_org_ids = os.environ.get("DENALI_PLATFORM_ALLOWED_CLERK_ORG_IDS")
+shared_connections_config = {
+    **execution.runtime_configuration(),
+    "DENALI_DEPLOYMENT_CORE_SECRET": SECRET_NAME,
+    "DENALI_DEPLOYMENT_PROVIDER_SECRET": PROVIDER_SECRET_NAME,
+    # Empty is intentional: Modal omits None, which could leave a stale core
+    # origin active remotely and change the conditional proxy Secret graph.
+    "DENALI_PLATFORM_CONNECTIONS_ORIGIN": shared_connections_origin or "",
+    "DENALI_ENABLE_SHARED_JIRA_READS": shared_jira_reads_flag,
+    "DENALI_NATIVE_CONNECTION_SETTINGS_PUBLISH_ENABLED": native_settings_publish_flag,
+    # Always pin the validated source, including its database default. A core
+    # Secret cannot silently select Clerk only during remote module re-import.
+    "DENALI_NATIVE_CONNECTION_SETTINGS_SOURCE": native_settings_source,
+    "DENALI_NATIVE_CONNECTION_SETTINGS_ENVIRONMENT": native_settings_environment,
+}
+for native_setting_name in (
+    "DENALI_NATIVE_CONNECTION_SETTINGS_ALLOWED_CLERK_ORG_IDS",
+    "DENALI_NATIVE_CONNECTION_SETTINGS_ALLOWED_CONNECTION_IDS",
+):
+    native_setting_value = os.environ.get(native_setting_name)
+    if native_setting_value:
+        # Source Clerk requires explicit deploy-time pins above, so the gate and
+        # runtime always see the same validated enrollment. Source database can
+        # retain dormant core enrollment when deploy-time org/ID pins are empty.
+        shared_connections_config[native_setting_name] = native_setting_value
+workspace_flag = os.environ.get("DENALI_PLATFORM_GOOGLE_WORKSPACE_ENABLED", "false")
+if workspace_flag not in {"true", "false"}:
+    raise ValueError("DENALI_PLATFORM_GOOGLE_WORKSPACE_ENABLED must be true or false")
+shared_connections_config["DENALI_PLATFORM_GOOGLE_WORKSPACE_ENABLED"] = workspace_flag
+if shared_connections_allowed_org_ids:
+    # Dev already carries its allowlist in the core Modal Secret. Do not shadow
+    # that value with an empty deployment variable.
+    shared_connections_config["DENALI_PLATFORM_ALLOWED_CLERK_ORG_IDS"] = (
+        shared_connections_allowed_org_ids
+    )
 runtime_secrets = [
     modal.Secret.from_name(SECRET_NAME),
     modal.Secret.from_name(PROVIDER_SECRET_NAME),
+    modal.Secret.from_dict(shared_connections_config),
 ]
+if shared_connections_origin:
+    runtime_secrets.append(modal.Secret.from_name(
+        "denali-platform-modal-proxy",
+        required_keys=["DENALI_PLATFORM_MODAL_PROXY_KEY", "DENALI_PLATFORM_MODAL_PROXY_SECRET"],
+    ))
+shared_connections_secrets = runtime_secrets
 shasta_bridge_secrets = [
     *runtime_secrets,
     modal.Secret.from_name(SHASTA_BRIDGE_SECRET_NAME),
 ]
 app = modal.App(APP_NAME)
+logger = logging.getLogger(__name__)
 
 
 def _region_options() -> dict[str, str]:
     region = os.environ.get("DENALI_MODAL_REGION", "").strip()
     return {"region": region} if region else {}
+
+
+@app.function(image=image, secrets=runtime_secrets, timeout=60, retries=0, **_region_options())
+def native_connection_settings_manifest(expected_clerk_org_id: str) -> dict:
+    """Unscheduled operator-only IDs; no provider calls or connection references."""
+
+    execution.require_active()
+    execution.verify_database(os.environ)
+    from denali.integrations.native_connection_settings_publisher import native_settings_manifest
+
+    return native_settings_manifest(expected_clerk_org_id)
+
+
+@app.function(image=image, secrets=runtime_secrets, timeout=60, retries=0, **_region_options())
+def preflight_native_connection_settings(expected_clerk_org_id: str) -> dict:
+    """Read-only DB/Clerk capacity and binding check, never a metadata write."""
+
+    execution.require_active()
+    execution.verify_database(os.environ)
+    from denali.integrations.native_connection_settings_publisher import (
+        prepare_or_publish_native_settings,
+    )
+
+    return prepare_or_publish_native_settings(expected_clerk_org_id, publish=False)
+
+
+@app.function(image=image, secrets=runtime_secrets, timeout=60, retries=0, **_region_options())
+def publish_native_connection_settings(expected_clerk_org_id: str) -> dict:
+    """Explicit manifest-scoped publication; disabled unless separately enabled."""
+
+    execution.require_active()
+    execution.verify_database(os.environ)
+    from denali.integrations.native_connection_settings_publisher import (
+        prepare_or_publish_native_settings,
+    )
+
+    return prepare_or_publish_native_settings(expected_clerk_org_id, publish=True)
+
+
+@app.function(image=image, secrets=runtime_secrets, timeout=120, retries=0, **_region_options())
+def verify_native_connection_settings_lookup(expected_clerk_org_id: str) -> dict:
+    """Exercise the real native lookup without creating a job or calling a provider."""
+
+    execution.require_active()
+    execution.verify_database(os.environ)
+    from denali.integrations.native_connection_settings_publisher import (
+        verify_native_settings_lookup,
+    )
+
+    return verify_native_settings_lookup(expected_clerk_org_id)
+
+
+if native_settings_publish_flag == "true" and execution.is_active:
+    @app.function(
+        image=image, secrets=runtime_secrets, schedule=modal.Period(seconds=60),
+        timeout=60, retries=0, **_region_options(),
+    )
+    def native_connection_settings_tick() -> dict:
+        """Refresh the one explicit native six-ID manifest, without running collection."""
+        execution.require_active()
+        execution.verify_database(os.environ)
+        from denali.integrations.native_connection_settings_publisher import (
+            NativePublisherConfig,
+            prepare_or_publish_native_settings,
+        )
+
+        try:
+            config = NativePublisherConfig.from_environment()
+            if config is None:
+                return {"enabled": False, "publication_acknowledged": False}
+            receipt = prepare_or_publish_native_settings(
+                config.organization_id, publish=True, config=config,
+            )
+        except Exception as error:
+            # A timed-out PATCH may have committed; never claim zero writes.
+            logger.error("native connection settings publication unconfirmed (%s)",
+                         type(error).__name__, exc_info=False)
+            raise RuntimeError("native connection settings publication unconfirmed") from None
+        if receipt.get("partial"):
+            logger.error("native connection settings publication partial after acknowledgement",
+                         extra={key: receipt[key] for key in (
+                             "published_connection_count", "missing_connection_count",
+                             "invalid_connection_count", "budget_omitted_connection_count",
+                         )})
+            raise RuntimeError(
+                "native connection settings publication partial after acknowledgement"
+            )
+        return receipt
+
+
+@app.function(image=image, secrets=shared_connections_secrets, **_region_options())
+def sync_shared_aws_connections(clerk_org_id: str) -> dict[str, int]:
+    """Operator-triggered pilot; no change to Denali's AWS execution path."""
+
+    execution.require_active()
+    execution.verify_database(os.environ)
+
+    from denali.integrations.shared_connections import publish_aws_snapshot
+
+    return publish_aws_snapshot(clerk_org_id)
 
 
 def _configure_aws_oidc() -> None:
@@ -75,22 +271,51 @@ def _validators():
         GitHubConnectionValidator,
         GoogleWorkspaceConnectionValidator,
     )
+    from denali.integrations.shared_azure_repos import AzureReposValidatorRouter
+    from denali.integrations.shared_connections_client import SharedConnectionsClient
+    from denali.integrations.shared_github import GitHubValidatorRouter
+    from denali.integrations.shared_google_workspace import WorkspaceValidatorRouter
+    from denali.integrations.shared_microsoft import MicrosoftValidatorRouter
 
     github_app = _github_app_from_environment()
+    platform = SharedConnectionsClient.from_environment()
+    github_validator = GitHubConnectionValidator(github_app) if github_app else None
     azure_repos_client = _azure_repos_client_from_environment()
     entra_client = _entra_consent_client_from_environment()
     workspace_operator = _google_workspace_operator_from_environment()
     return {
         "aws": AwsConnectionValidator(),
-        "azure": AzureConnectionValidator(),
-        "entra": EntraConnectionValidator(entra_client) if entra_client else None,
+        "azure": MicrosoftValidatorRouter("azure", AzureConnectionValidator(), platform),
+        "entra": MicrosoftValidatorRouter(
+            "entra", EntraConnectionValidator(entra_client) if entra_client else None, platform
+        )
+        if entra_client or platform
+        else None,
         "gcp": GcpConnectionValidator(),
-        "github": GitHubConnectionValidator(github_app) if github_app else None,
+        "github": GitHubValidatorRouter(github_validator, platform)
+        if platform
+        else github_validator,
         "azure_repos": (
-            AzureReposConnectionValidator(azure_repos_client) if azure_repos_client else None
+            AzureReposValidatorRouter(
+                AzureReposConnectionValidator(azure_repos_client) if azure_repos_client else None,
+                platform,
+            )
+            if platform
+            else AzureReposConnectionValidator(azure_repos_client)
+            if azure_repos_client
+            else None
         ),
         "google_workspace": (
-            GoogleWorkspaceConnectionValidator(workspace_operator) if workspace_operator else None
+            WorkspaceValidatorRouter(
+                GoogleWorkspaceConnectionValidator(workspace_operator)
+                if workspace_operator
+                else None,
+                platform,
+            )
+            if platform
+            else GoogleWorkspaceConnectionValidator(workspace_operator)
+            if workspace_operator
+            else None
         ),
     }
 
@@ -98,11 +323,14 @@ def _validators():
 @app.function(
     image=image,
     secrets=runtime_secrets,
-    timeout=2400,
+    timeout=VALIDATION_WORKER_TIMEOUT_SECONDS,
     retries=0,
     **_region_options(),
 )
 def validation_worker(job_id: str) -> None:
+    if not execution.allows_existing_jobs:
+        return
+    execution.verify_database(os.environ)
     from denali.api.validation import run_durable_validation_job
     from denali.store.repository import PostgresInventoryRepository
 
@@ -119,7 +347,9 @@ def validation_worker(job_id: str) -> None:
     )
 
 
-def _dispatch_validation(job_id: str) -> str:
+def _dispatch_validation(job_id: str) -> str | None:
+    if not execution.allows_existing_jobs:
+        return None
     call = validation_worker.spawn(job_id)
     return call.object_id
 
@@ -136,16 +366,28 @@ _PRIMARY_COLLECTION_KINDS = {
 
 
 def _queue_collection(repository, tenant_id: str, connection_id: str, kind: str) -> None:
+    if not execution.allows_existing_jobs:
+        return
     job, created = repository.create_connection_collection_job(
         tenant_id, connection_id, collection_kind=kind
     )
     if not created:
         return
+    if execution.mode == "draining" and kind == "github_source":
+        return
     job_id = str(job["id"])
     try:
         call = collection_worker.spawn(job_id)
         repository.set_connection_collection_call_id(job_id, call.object_id)
-    except Exception:
+    except Exception as error:
+        if kind == "github_source":
+            logger.warning(
+                "GitHub automatic collection dispatch is unconfirmed (%s)",
+                type(error).__name__,
+                extra={"tenant_id": tenant_id, "connection_id": connection_id,
+                       "job_id": job_id, "error_type": type(error).__name__},
+            )
+            return
         repository.fail_connection_collection_job(
             job_id, "Unable to dispatch automatic collection worker."
         )
@@ -153,6 +395,8 @@ def _queue_collection(repository, tenant_id: str, connection_id: str, kind: str)
 
 
 def _queue_primary_collection(tenant_id: str, connection_id: str, provider: str) -> None:
+    if not execution.allows_existing_jobs:
+        return
     from denali.store.repository import PostgresInventoryRepository
 
     repository = PostgresInventoryRepository(os.environ["DENALI_DSN"])
@@ -189,11 +433,14 @@ def _queue_primary_collection(tenant_id: str, connection_id: str, provider: str)
 @app.function(
     image=image,
     secrets=runtime_secrets,
-    timeout=2400,
+    timeout=COLLECTION_WORKER_TIMEOUT_SECONDS,
     retries=0,
     **_region_options(),
 )
 def collection_worker(job_id: str) -> None:
+    if not execution.allows_collection(job_id, os.environ.get("DENALI_DSN", "")):
+        return
+    execution.verify_database(os.environ)
     from denali.api.app import (
         _azure_repos_client_from_environment,
         _entra_consent_client_from_environment,
@@ -214,12 +461,20 @@ def collection_worker(job_id: str) -> None:
     from denali.connectors.gcp_deployments import GcpConnectionDeploymentCollector
     from denali.connectors.github_repository import GitHubRepositoryCollector
     from denali.connectors.google_workspace import GoogleWorkspaceConnectionCollector
+    from denali.integrations.shared_azure_repos import AzureReposCollectorRouter
+    from denali.integrations.shared_azure_runtime import AzureRuntimeCollectorRouter
+    from denali.integrations.shared_connections_client import SharedConnectionsClient
+    from denali.integrations.shared_github import GitHubCollectorRouter
+    from denali.integrations.shared_google_workspace import WorkspaceCollectorRouter
+    from denali.integrations.shared_microsoft import MicrosoftCollectorRouter
     from denali.store.repository import PostgresInventoryRepository
 
     _configure_aws_oidc()
     _configure_gcp_oidc()
     entra_client = _entra_consent_client_from_environment()
     github_app = _github_app_from_environment()
+    platform = SharedConnectionsClient.from_environment()
+    github_collector = GitHubRepositoryCollector(github_app) if github_app else None
     azure_repos_client = _azure_repos_client_from_environment()
     workspace_operator = _google_workspace_operator_from_environment()
     run_durable_collection_job(
@@ -227,22 +482,49 @@ def collection_worker(job_id: str) -> None:
         {
             "aws_deployments": AwsConnectionDeploymentCollector(),
             "aws_agent_runtime": AwsConnectionAgentRuntimeCollector(),
-            "azure_deployments": AzureConnectionDeploymentCollector(),
-            "azure_agent_runtime": AzureConnectionAgentRuntimeCollector(),
-            "entra_ai": EntraConnectionCollector(entra_client) if entra_client else None,
+            "azure_deployments": MicrosoftCollectorRouter(
+                "azure", AzureConnectionDeploymentCollector(), platform
+            ),
+            "azure_agent_runtime": AzureRuntimeCollectorRouter(
+                AzureConnectionAgentRuntimeCollector(), platform
+            ),
+            "entra_ai": MicrosoftCollectorRouter(
+                "entra", EntraConnectionCollector(entra_client) if entra_client else None, platform
+            )
+            if entra_client or platform
+            else None,
             "gcp_deployments": GcpConnectionDeploymentCollector(),
-            "github_source": GitHubRepositoryCollector(github_app) if github_app else None,
+            "github_source": (
+                GitHubCollectorRouter(github_collector, platform) if platform else github_collector
+            ),
             "azure_repos_source": (
-                AzureReposRepositoryCollector(azure_repos_client) if azure_repos_client else None
+                AzureReposCollectorRouter(
+                    AzureReposRepositoryCollector(azure_repos_client)
+                    if azure_repos_client
+                    else None,
+                    platform,
+                )
+                if platform
+                else AzureReposRepositoryCollector(azure_repos_client)
+                if azure_repos_client
+                else None
             ),
             "google_workspace_ai": (
-                GoogleWorkspaceConnectionCollector(workspace_operator)
+                WorkspaceCollectorRouter(
+                    GoogleWorkspaceConnectionCollector(workspace_operator)
+                    if workspace_operator
+                    else None,
+                    platform,
+                )
+                if platform
+                else GoogleWorkspaceConnectionCollector(workspace_operator)
                 if workspace_operator
                 else None
             ),
         },
         job_id,
         on_succeeded=_after_collection_succeeded,
+        dispatch_continuation=_dispatch_collection,
     )
 
 
@@ -253,6 +535,8 @@ def _after_collection_succeeded(
     _result: dict[str, object],
 ) -> None:
     """Refresh dependent source correlation and tenant-wide derived conclusions."""
+    if not execution.allows_existing_jobs:
+        return
 
     from denali.store.repository import PostgresInventoryRepository
 
@@ -270,7 +554,9 @@ def _after_collection_succeeded(
     repository.evaluate_issues(tenant_id)
 
 
-def _dispatch_collection(job_id: str) -> str:
+def _dispatch_collection(job_id: str) -> str | None:
+    if not execution.allows_collection(job_id, os.environ.get("DENALI_DSN", "")):
+        return None
     call = collection_worker.spawn(job_id)
     return call.object_id
 
@@ -278,13 +564,42 @@ def _dispatch_collection(job_id: str) -> str:
 @app.function(
     image=image,
     secrets=runtime_secrets,
-    schedule=modal.Period(minutes=5),
+    schedule=modal.Period(minutes=1) if execution.is_active else None,
+    timeout=300,
+    retries=0,
+    **_region_options(),
+)
+def resume_github_source_collections() -> dict[str, int]:
+    """Recover committed continuations; never perform provider reads in a scheduler."""
+
+    if not execution.is_active:
+        return {"eligible": 0, "queued": 0, "failed": 0}
+    execution.verify_database(os.environ)
+
+    from denali.api.collection import queue_due_github_collection_jobs
+    from denali.store.repository import PostgresInventoryRepository
+
+    return queue_due_github_collection_jobs(
+        PostgresInventoryRepository(os.environ["DENALI_DSN"]),
+        _dispatch_collection,
+        limit=100,
+    )
+
+
+@app.function(
+    image=image,
+    secrets=runtime_secrets,
+    schedule=modal.Period(minutes=5) if execution.is_active else None,
     timeout=300,
     retries=0,
     **_region_options(),
 )
 def schedule_aws_agent_runtime_collection() -> dict[str, int]:
     """Queue restart-safe AgentCore telemetry jobs; never collect in the scheduler."""
+
+    if not execution.is_active:
+        return {"eligible": 0, "queued": 0, "failed": 0}
+    execution.verify_database(os.environ)
 
     from denali.api.collection import queue_due_aws_agent_runtime_collections
     from denali.store.repository import PostgresInventoryRepository
@@ -303,13 +618,17 @@ def schedule_aws_agent_runtime_collection() -> dict[str, int]:
 @app.function(
     image=image,
     secrets=runtime_secrets,
-    schedule=modal.Period(minutes=5),
+    schedule=modal.Period(minutes=5) if execution.is_active else None,
     timeout=300,
     retries=0,
     **_region_options(),
 )
 def schedule_azure_agent_runtime_collection() -> dict[str, int]:
     """Queue restart-safe Foundry telemetry jobs; never collect in the scheduler."""
+
+    if not execution.is_active:
+        return {"eligible": 0, "queued": 0, "failed": 0}
+    execution.verify_database(os.environ)
 
     from denali.api.collection import queue_due_azure_agent_runtime_collections
     from denali.store.repository import PostgresInventoryRepository
@@ -328,11 +647,14 @@ def schedule_azure_agent_runtime_collection() -> dict[str, int]:
 @app.function(
     image=image,
     secrets=runtime_secrets,
-    timeout=1200,
+    timeout=VULNERABILITY_IMPORT_WORKER_TIMEOUT_SECONDS,
     retries=0,
     **_region_options(),
 )
 def vulnerability_import_worker(job_id: str) -> None:
+    if not execution.allows_existing_jobs:
+        return
+    execution.verify_database(os.environ)
     from denali.api.evidence_import import (
         S3EvidenceReportStore,
         run_durable_vulnerability_import_job,
@@ -343,28 +665,54 @@ def vulnerability_import_worker(job_id: str) -> None:
     run_durable_vulnerability_import_job(
         PostgresInventoryRepository(os.environ["DENALI_DSN"]),
         S3EvidenceReportStore(
-            os.environ.get("DENALI_EVIDENCE_BUCKET")
-            or os.environ["DENALI_AWS_ONBOARDING_BUCKET"]
+            os.environ.get("DENALI_EVIDENCE_BUCKET") or os.environ["DENALI_AWS_ONBOARDING_BUCKET"]
         ),
         job_id,
     )
 
 
-def _dispatch_vulnerability_import(job_id: str) -> str:
+def _dispatch_vulnerability_import(job_id: str) -> str | None:
+    if not execution.allows_existing_jobs:
+        return None
     call = vulnerability_import_worker.spawn(job_id)
     return call.object_id
 
 
+@app.function(image=image, secrets=runtime_secrets, timeout=900, retries=0, **_region_options())
+def resource_write_worker(request_id: str) -> None:
+    """Execute one approved durable ID; default-off, no API-container state."""
+    if not execution.is_active:
+        return
+    execution.verify_database(os.environ)
+    from denali.api.gateway_auth import ClerkMembershipChecker
+    from denali.resource_writes.service import RemediationService
+    from denali.store.repository import PostgresInventoryRepository
+
+    service = RemediationService.from_environment(
+        PostgresInventoryRepository(os.environ.get("DENALI_DSN", "")),
+        ClerkMembershipChecker(os.environ.get("CLERK_SECRET_KEY", "")),
+    )
+    if service is not None:
+        service.execute(request_id)
+
+
+def _dispatch_resource_write(request_id: str) -> str | None:
+    if not execution.is_active:
+        return None
+    return resource_write_worker.spawn(request_id).object_id
+
+
 @app.function(
     image=image,
-    secrets=runtime_secrets,
+    secrets=shared_connections_secrets,
     min_containers=1,
     scaledown_window=600,
     timeout=300,
     **_region_options(),
 )
-@modal.asgi_app()
+@modal.asgi_app(requires_proxy_auth=True)
 def api():
+    execution.verify_database(os.environ)
     from denali.api.app import create_app
 
     _configure_aws_oidc()
@@ -374,6 +722,7 @@ def api():
         validation_dispatcher=_dispatch_validation,
         collection_dispatcher=_dispatch_collection,
         vulnerability_import_dispatcher=_dispatch_vulnerability_import,
+        resource_write_dispatcher=_dispatch_resource_write,
         migrate_on_start=False,
     )
 
@@ -386,6 +735,9 @@ def api():
 )
 def refresh_active_connections(limit: int = 100) -> dict[str, int]:
     """Durably refresh every bounded active connection after an operator-approved release."""
+
+    execution.require_active()
+    execution.verify_database(os.environ)
 
     from denali.api.maintenance import dispatch_active_connection_refresh
     from denali.store.repository import PostgresInventoryRepository
@@ -413,6 +765,9 @@ def refresh_active_connections(limit: int = 100) -> dict[str, int]:
 def active_connection_status(limit: int = 100) -> list[dict[str, str]]:
     """Print identifier-only validation and collection state for release acceptance."""
 
+    execution.require_active()
+    execution.verify_database(os.environ)
+
     from denali.store.repository import PostgresInventoryRepository
 
     if not 1 <= limit <= 500:
@@ -436,18 +791,12 @@ def active_connection_status(limit: int = 100) -> list[dict[str, str]]:
             "provider": provider,
             "health": str(row["health_state"]),
             "validation": str(validation["state"]),
-            "last_validation": str(
-                (validation["last_result"] or {}).get("state", "none")
-            ),
+            "last_validation": str((validation["last_result"] or {}).get("state", "none")),
             "collection": str(collection["state"]),
             "last_collection": str(last_result.get("state", "none")),
         }
         statuses.append(status)
-        print(
-            " ".join(
-                f"{key}={value}" for key, value in status.items()
-            )
-        )
+        print(" ".join(f"{key}={value}" for key, value in status.items()))
     return statuses
 
 
@@ -460,6 +809,9 @@ def active_connection_status(limit: int = 100) -> list[dict[str, str]]:
 )
 def collect_shasta_pilot_workspace() -> dict[str, object]:
     """Run the opt-in, operator-bound Shasta Workspace pilot from Denali's WIF identity."""
+
+    execution.require_active()
+    execution.verify_database(os.environ)
 
     from denali.bridges.shasta_workspace import collect_pilot_workspace
 
@@ -482,11 +834,57 @@ def collect_shasta_pilot_workspace() -> dict[str, object]:
 )
 def diagnose_shasta_pilot_workspace() -> dict[str, object]:
     """Return only the failing Workspace authorization stage and HTTP statuses."""
+    execution.require_active()
+    execution.verify_database(os.environ)
 
     from denali.bridges.shasta_workspace import diagnose_pilot_workspace
 
     _configure_gcp_oidc()
     return diagnose_pilot_workspace()
+
+
+@app.function(
+    image=image, secrets=runtime_secrets, timeout=20, retries=0, **_region_options(),
+)
+def migration_execution_identity() -> dict[str, str]:
+    """Return only graph identity, without touching a pre-migration database."""
+    return execution.public_identity()
+
+
+@app.function(
+    image=image, secrets=runtime_secrets, timeout=20, retries=0, **_region_options(),
+)
+def migration_database_identity() -> dict:
+    """Pure source configuration identity; no database connection or source data."""
+    from denali.deployment_readiness import database_identity_from_environment
+
+    return {**database_identity_from_environment(), "deployment": execution.public_identity()}
+
+
+@app.function(
+    image=image, secrets=runtime_secrets, timeout=20, retries=0, **_region_options(),
+)
+def migration_runtime_safety() -> dict:
+    """No-network proof that this reviewed graph carries the nonexecuting fences."""
+    from denali.deployment_readiness import database_identity_from_environment
+
+    execution.verify_database(os.environ)
+    return {
+        "protocol": 1, "identity": execution.public_identity(),
+        **database_identity_from_environment(),
+        "schema_preparation": execution.prepare_source_schema,
+        "runtime_fences": True,
+    }
+
+
+@app.function(
+    image=image, secrets=runtime_secrets, timeout=60, retries=0, **_region_options(),
+)
+def migration_readiness_snapshot() -> dict:
+    """Legacy name retained for source-only read-only operational preservation checks."""
+    from denali.deployment_readiness import snapshot_from_environment
+
+    return snapshot_from_environment()
 
 
 @app.function(
@@ -496,6 +894,7 @@ def diagnose_shasta_pilot_workspace() -> dict[str, object]:
     **_region_options(),
 )
 def migrate_database() -> None:
+    execution.require_schema_preparation(os.environ)
     from denali.store.db import migrate
 
     dsn = os.environ.get("DENALI_MIGRATION_DSN") or os.environ["DENALI_DSN"]
@@ -510,6 +909,8 @@ def migrate_database() -> None:
 )
 def database_status() -> None:
     """Print non-sensitive migration state for deployment verification."""
+
+    execution.require_schema_preparation(os.environ)
 
     import psycopg
 

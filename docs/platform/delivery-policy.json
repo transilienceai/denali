@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "product": "denali",
+  "watched_paths": [
+    "src/denali/**",
+    "web/src/**",
+    "contracts/**",
+    "docs/development/capability-surface.json",
+    "scripts/check_platform_delivery.py",
+    "scripts/modal_deployment_tags.py",
+    "scripts/prove_modal_deployment_owner.py",
+    "scripts/select_platform_delivery_base.py",
+    "scripts/test_platform_delivery_policy.py",
+    "tests/test_platform_delivery_gate.py",
+    "tests/test_modal_deployment_owner.py",
+    "tests/test_platform_delivery_baseline.py",
+    "docs/platform/delivery-policy.json",
+    ".github/workflows/platform-delivery.yml",
+    ".github/workflows/ci.yml",
+    ".github/pull_request_template.md",
+    "AGENTS.md",
+    "docs/development/platform-feature-delivery.md"
+  ],
+  "evidence_paths": {
+    "contract_files": [
+      "contracts/**",
+      "src/denali/api/capabilities.py",
+      "src/denali/api/connection_capabilities.py",
+      "src/denali/resource_writes/contract.py",
+      "docs/development/capability-surface.json"
+    ],
+    "documentation_files": [
+      "docs/**",
+      "README.md"
+    ],
+    "test_files": [
+      "tests/test_*.py",
+      "web/src/*.test.*",
+      "web/src/*.spec.*"
+    ]
+  }
+}

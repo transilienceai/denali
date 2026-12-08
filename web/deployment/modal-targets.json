@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "workspaces": {
+    "transilience": "ac-v1CZ9TWcqA7282i3kcFYa9"
+  },
+  "environments": {
+    "production": {
+      "modal_environment": "denali-prod",
+      "app": "denali-production",
+      "core_secret": "custom-secret",
+      "web_origin": "https://denali.transilience.cloud",
+      "targets": {
+        "transilience": {
+          "modal_origin": "https://transilience-denali-prod--denali-production-api.modal.run",
+          "proxy_key_name": "DENALI_MODAL_API_PROXY_KEY",
+          "proxy_secret_name": "DENALI_MODAL_API_PROXY_SECRET",
+          "deployment_token_id_name": "MODAL_TOKEN_ID",
+          "deployment_token_secret_name": "MODAL_TOKEN_SECRET"
+        }
+      }
+    },
+    "development": {
+      "modal_environment": "denali-dev",
+      "app": "denali-dev",
+      "core_secret": "denali-dev",
+      "web_origin": "https://denali-dev.transilience.cloud",
+      "targets": {
+        "transilience": {
+          "modal_origin": "https://transilience-denali-dev--denali-dev-api.modal.run",
+          "proxy_key_name": "DENALI_MODAL_API_PROXY_KEY",
+          "proxy_secret_name": "DENALI_MODAL_API_PROXY_SECRET",
+          "deployment_token_id_name": "MODAL_TOKEN_ID",
+          "deployment_token_secret_name": "MODAL_TOKEN_SECRET"
+        }
+      }
+    }
+  }
+}
