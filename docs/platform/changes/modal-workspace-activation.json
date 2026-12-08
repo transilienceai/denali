@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "product": "denali",
+  "change": "no_external_change",
+  "reason": "Add a protected operator-only execution-owner handoff with strict source retirement, database-native preservation fingerprints, stateless bounded provider diagnostics, read-only canary UI acceptance, exact SHA/run/actor receipts, verified route and release-selector persistence, and bounded recovery. A temporary Denali-project environment Git-publication freeze preserves effective team restrictions and is restored only after confirmed ownership/publication. Browser maintenance/read-only presentation uses existing health and authorization responses. No public capability names, scopes, contracts, provider grants, saved connection semantics or Platform receiver behavior changes; CLI/MCP consumer migration remains deferred.",
+  "capabilities": [],
+  "contract_files": [],
+  "documentation_files": [],
+  "test_files": [],
+  "cli": {
+    "impact": "none",
+    "reason": "Activation, diagnostics and acceptance are protected operator/browser maintenance flows, not public CLI/MCP operations. No login scope, typed command or external capability is added; CLI/MCP routing is a separately reviewed later phase."
+  },
+  "gateway": {
+    "impact": "none",
+    "reason": "Existing Platform adapters, fixed receivers, organization authorization and provider contracts remain unchanged. The Denali web/runtime handoff does not migrate gateway consumers or expose private operator functions."
+  }
+}

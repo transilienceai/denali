@@ -152,11 +152,20 @@ an older or unmerged commit.
 The GitHub workflow is the normal production interface. A coding agent must not deploy merely
 because it has local Modal credentials.
 
+The production and development deployment jobs install only the local Modal CLI. After their
+clean-checkout and exact remote-SHA guards pass, both helpers prepend that verified checkout's
+absolute `src` directory to `PYTHONPATH` before Modal imports `modal_app.py`. This makes the
+shared worker-limit constants available without a local Denali installation. Full Denali
+dependencies still install inside the declared Modal image, not through the deploy interpreter.
+
 ### Required smoke checks
 
-- Direct Modal `/healthz` returns `200` and `status=ready`.
+- Direct anonymous Modal `/healthz` returns `401`. The same request with the
+  environment-specific Modal proxy credential returns `200` and `status=ready`.
 - `https://denali.transilience.cloud/api/healthz` returns `200` through Vercel.
-- Direct unauthenticated `/v1/context` returns `401`.
+- Direct `/v1/context` with Modal transport credentials and no Clerk session
+  returns the application's JSON `401`. Same-origin `/api/v1/context` without a
+  Clerk session also returns the application's JSON `401`.
 - For auth, callback, or provider changes, complete the relevant authenticated/manual acceptance
   without exposing tokens or secrets.
 

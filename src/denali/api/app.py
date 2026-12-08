@@ -17,15 +17,17 @@ from pathlib import Path
 from threading import Lock
 from time import monotonic, sleep
 from typing import Annotated, Any, Literal, Protocol
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from uuid import UUID, uuid4
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
 from fastapi import Path as ApiPath
 from fastapi.encoders import jsonable_encoder
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 from starlette.concurrency import run_in_threadpool
 
 from denali.api.auth import (
@@ -35,12 +37,20 @@ from denali.api.auth import (
     ClerkAuthenticator,
     RequestAuthenticator,
 )
+from denali.api.capabilities import GATEWAY_COLLECTION_KINDS, read_route
 from denali.api.clerk_admin import (
     ClerkAdminError,
     ClerkBackendOrganizationAdmin,
     ClerkOrganizationAdmin,
 )
-from denali.api.collection import run_durable_collection_job
+from denali.api.collection import COLLECTION_KINDS_BY_PROVIDER, run_durable_collection_job
+from denali.api.connection_capabilities import connection_summary, setup_summary, shared_summary
+from denali.api.connection_catalog import (
+    connection_presentation,
+    platform_statuses,
+    provider_catalog,
+)
+from denali.api.connection_workflows import new_return_state, state_digest, workflow_projection
 from denali.api.evidence_import import (
     MAX_REPORT_BYTES,
     EvidenceReportStore,
@@ -48,24 +58,34 @@ from denali.api.evidence_import import (
     encode_report,
     validate_report_pair,
 )
+from denali.api.gateway_auth import (
+    ClerkGatewayVerifier,
+    ClerkMembershipChecker,
+    GatewayVerifier,
+    MembershipChecker,
+)
 from denali.api.github_oidc import (
     GitHubActionsIdentity,
     GitHubActionsTokenVerifier,
     GitHubOidcAuthenticationError,
     GitHubOidcVerifier,
 )
+from denali.api.shared_azure_repos import register_shared_azure_repos_routes
 from denali.api.validation import run_durable_validation_job
 from denali.connections import (
     AWS_COVERAGE_AUTOMATIC,
     AWS_COVERAGE_SELECTED,
     AWS_SCOPE_AGENT_RUNTIME_ACTIVITY,
+    AWS_SCOPE_BEDROCK_AGENTS,
     AWS_SCOPES,
     AZURE_CLOUD_PUBLIC,
+    AZURE_REPOS_SCOPE_CONTENTS,
     AZURE_REPOS_SCOPES,
     AZURE_SCOPE_AGENT_RUNTIME_ACTIVITY,
     AZURE_SCOPES,
     ENTRA_SCOPES,
     GCP_SCOPES,
+    GITHUB_SCOPE_REPOSITORY_CONTENTS,
     GITHUB_SCOPES,
     GOOGLE_WORKSPACE_SCOPES,
     AwsCloudFormationLauncher,
@@ -94,6 +114,12 @@ from denali.connections import (
 )
 from denali.connections.aws import render_cloudformation
 from denali.connections.gcp import valid_gcp_project_id
+from denali.connections.gcp_credentials import (
+    NATIVE_GCP_CREDENTIAL_PROFILE,
+    NATIVE_GCP_PROVIDER_ENV,
+    NATIVE_GCP_RUNTIME_ENV,
+)
+from denali.connections.github import valid_github_login
 from denali.connectors.aws_agent_runtime_activity import AwsConnectionAgentRuntimeCollector
 from denali.connectors.aws_deployments import AwsConnectionDeploymentCollector
 from denali.connectors.azure_agent_runtime_activity import (
@@ -106,14 +132,69 @@ from denali.connectors.entra_connection import EntraConnectionCollector
 from denali.connectors.gcp_deployments import GcpConnectionDeploymentCollector
 from denali.connectors.github_repository import GitHubRepositoryCollector
 from denali.connectors.google_workspace import GoogleWorkspaceConnectionCollector
+from denali.deployment_execution import DeploymentExecution, canary_read_allowed
 from denali.domain import ActivityBatch, FindingBatch, InventoryBatch
 from denali.domain.inventory import ASSET_CATEGORY_KINDS, InventoryCategory
+from denali.integrations import shared_jira
+from denali.integrations.shared_aws_probe import probe_shared_bedrock_agents
+from denali.integrations.shared_aws_session import shared_aws_selected_resource_enabled
+from denali.integrations.shared_azure_repos import (
+    AzureReposCollectorRouter,
+    AzureReposValidatorRouter,
+    shared_azure_repos_enabled,
+)
+from denali.integrations.shared_azure_runtime import AzureRuntimeCollectorRouter
+from denali.integrations.shared_connections_client import (
+    SharedConnectionsClient,
+    SharedConnectionsError,
+)
+from denali.integrations.shared_gcp import selected_projects, shared_gcp_enabled
+from denali.integrations.shared_github import (
+    GitHubCollectorRouter,
+    GitHubValidatorRouter,
+    SharedGitHubAppClient,
+    normalize_shared_repositories,
+    safe_install_url,
+    same_github_authorization_boundary,
+    shared_github_binding_id,
+    shared_github_enabled,
+)
+from denali.integrations.shared_google_workspace import (
+    CREDENTIAL_TYPE as SHARED_WORKSPACE_CREDENTIAL_TYPE,
+)
+from denali.integrations.shared_google_workspace import (
+    PIN_FIELDS as WORKSPACE_PIN_FIELDS,
+)
+from denali.integrations.shared_google_workspace import (
+    ROOT as WORKSPACE_BROKER_ROOT,
+)
+from denali.integrations.shared_google_workspace import (
+    WorkspaceCollectorRouter,
+    WorkspaceValidatorRouter,
+    full_bundle,
+    require_ready,
+    shared_google_workspace_enabled,
+    workspace_projection,
+)
+from denali.integrations.shared_microsoft import (
+    SHARED_AZURE_SCOPES,
+    MicrosoftCollectorRouter,
+    MicrosoftValidatorRouter,
+    selected_subscriptions,
+    shared_microsoft_enabled,
+)
+from denali.resource_writes.api import INTERNAL_PATH as RESOURCE_ACTION_PATH
+from denali.resource_writes.api import register_remediation_routes
+from denali.resource_writes.service import RemediationService
+from denali.resource_writes.templates import PURPOSES as RESOURCE_PURPOSES
 from denali.store.db import migrate
-from denali.store.repository import PostgresInventoryRepository
+from denali.store.repository import GatewayConnectionJobCooldown, PostgresInventoryRepository
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_LOCAL_TENANT = "00000000-0000-4000-8000-000000000001"
+MAX_GATEWAY_IMPORT_BYTES = 2 * 1024 * 1024
+MAX_GATEWAY_EXPORT_BYTES = 2 * 1024 * 1024
 
 
 class InventoryReader(Protocol):
@@ -141,6 +222,14 @@ class InventoryReader(Protocol):
 
     def list_connections(self, tenant_id: str) -> list[dict[str, Any]]: ...
 
+    def list_connection_summaries(
+        self, tenant_id: str, *, limit: int, offset: int
+    ) -> tuple[list[dict[str, Any]], bool]: ...
+
+    def get_connection_summary(
+        self, tenant_id: str, connection_id: str
+    ) -> dict[str, Any] | None: ...
+
     def list_healthy_connection_ids(
         self, tenant_id: str, *, provider: str, limit: int = 50
     ) -> list[str]: ...
@@ -164,7 +253,22 @@ class InventoryReader(Protocol):
         wait_for_healthy: bool,
     ) -> tuple[dict[str, Any], bool]: ...
 
+    def create_gateway_connection_job_idempotent(
+        self,
+        tenant_id: str,
+        connection_id: str,
+        *,
+        job_type: str,
+        collection_kind: str | None,
+        actor: str,
+        idempotency_key: str,
+    ) -> tuple[dict[str, Any], bool]: ...
+
     def connection_validation_job_state(self, tenant_id: str, connection_id: str) -> str: ...
+
+    def connection_job_status(
+        self, tenant_id: str, connection_id: str, job_id: str, *, job_type: str
+    ) -> dict[str, Any] | None: ...
 
     def create_connection_collection_job(
         self, tenant_id: str, connection_id: str, *, collection_kind: str
@@ -441,9 +545,13 @@ class InventoryReader(Protocol):
 
     def latest_issue_evaluations(self, tenant_id: str) -> list[dict[str, Any]]: ...
 
-    def code_to_cloud_deployments(self, tenant_id: str) -> list[dict[str, Any]]: ...
+    def code_to_cloud_deployments(
+        self, tenant_id: str, *, limit: int | None = None, offset: int = 0
+    ) -> list[dict[str, Any]]: ...
 
-    def code_to_cloud_observations(self, tenant_id: str) -> list[dict[str, Any]]: ...
+    def code_to_cloud_observations(
+        self, tenant_id: str, *, limit: int | None = None, offset: int = 0
+    ) -> list[dict[str, Any]]: ...
 
     def deployment_targets(self, tenant_id: str) -> list[dict[str, Any]]: ...
 
@@ -522,6 +630,43 @@ class GovernanceUpdate(BaseModel):
     notes: str | None = Field(default=None, max_length=4000)
 
 
+GatewayCollectionKind = Literal[
+    "aws_deployments",
+    "aws_agent_runtime",
+    "azure_deployments",
+    "azure_agent_runtime",
+    "gcp_deployments",
+    "entra_ai",
+    "github_source",
+    "azure_repos_source",
+    "google_workspace_ai",
+]
+
+
+class GatewayValidateJob(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    confirm: Literal[True]
+
+    @field_validator("confirm", mode="before")
+    @classmethod
+    def require_explicit_confirmation(cls, value: Any) -> Any:
+        if value is not True:
+            raise ValueError("confirm must be true")
+        return value
+
+
+class GatewayCollectJob(GatewayValidateJob):
+    collection_kind: GatewayCollectionKind
+
+
+class GitHubCollectionRequest(BaseModel):
+    """Browser recovery of one current result; never a repository selection."""
+
+    model_config = ConfigDict(extra="forbid")
+    retry_of: UUID
+
+
 class RuntimeResponseCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -558,6 +703,19 @@ class VulnerabilityImportCreate(BaseModel):
     authoritative: bool = True
 
 
+class GatewayVulnerabilityImportCreate(VulnerabilityImportCreate):
+    authoritative: StrictBool = True
+    expected_org_id: str = Field(pattern=r"^org_[A-Za-z0-9]+$", max_length=128)
+    confirmed: Literal[True]
+
+    @field_validator("confirmed", mode="before")
+    @classmethod
+    def require_explicit_confirmation(cls, value: Any) -> Any:
+        if value is not True:
+            raise ValueError("confirmed must be true")
+        return value
+
+
 class EvidenceReportDeclaration(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -574,6 +732,15 @@ class GitHubVulnerabilityImportCreate(BaseModel):
     authoritative: bool = True
 
 
+class AwsSelectedResource(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    kind: Literal["lambda_zip"]
+    function_arn: str = Field(min_length=1, max_length=300)
+    execution_role_arn: str = Field(min_length=1, max_length=300)
+    expected_model_id: str = Field(min_length=1, max_length=300)
+
+
 class AwsConnectionCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -582,7 +749,8 @@ class AwsConnectionCreate(BaseModel):
     account_id: str = Field(pattern=r"^[0-9]{12}$")
     partition: Literal["aws", "aws-us-gov", "aws-cn"] = "aws"
     deployment_region: str = "us-east-1"
-    coverage_mode: Literal["automatic", "selected"] = AWS_COVERAGE_AUTOMATIC
+    coverage_mode: Literal["automatic", "selected", "selected-resource"] = AWS_COVERAGE_AUTOMATIC
+    selected_resource: AwsSelectedResource | None = None
     regions: list[str] = Field(default_factory=list, max_length=40)
     declared_scopes: list[str] = Field(
         default_factory=lambda: list(AWS_SCOPES), min_length=1, max_length=len(AWS_SCOPES)
@@ -593,6 +761,281 @@ class AwsConnectionCreate(BaseModel):
         max_length=64,
         pattern=r"^[A-Za-z0-9+=,.@_-]+$",
     )
+
+    @model_validator(mode="after")
+    def exact_resource_boundary(self):
+        from denali.connections.aws_selected_resource import (
+            AWS_COVERAGE_RESOURCE,
+            connection_selection,
+        )
+
+        if self.selected_resource is not None or self.coverage_mode == AWS_COVERAGE_RESOURCE:
+            reader_role = f"arn:{self.partition}:iam::{self.account_id}:role/{self.role_name}"
+            selected = self.selected_resource.model_dump() if self.selected_resource else None
+            connection_selection(
+                {
+                    "provider": "aws",
+                    "credential_type": "aws_assume_role",
+                    "declared_scopes": self.declared_scopes,
+                    "credential_reference": {"role_arn": reader_role},
+                    "configuration": {
+                        "account_id": self.account_id,
+                        "partition": self.partition,
+                        "coverage_mode": self.coverage_mode,
+                        "regions": self.regions,
+                        "deployment_region": self.deployment_region,
+                        "role_name": self.role_name,
+                        "selected_resource": selected,
+                    },
+                }
+            )
+        return self
+
+
+class SharedAwsConnectionCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    account_id: str = Field(pattern=r"^[0-9]{12}$")
+    partition: Literal["aws", "aws-us-gov", "aws-cn"] = "aws"
+    role_name: Literal["TransilienceSecurityAuditRole"] = "TransilienceSecurityAuditRole"
+    deployment_region: str = "us-east-1"
+    coverage_mode: Literal["automatic", "selected", "selected-resource"] = AWS_COVERAGE_AUTOMATIC
+    selected_resource: AwsSelectedResource | None = None
+    regions: list[str] = Field(default_factory=list, max_length=40)
+    declared_scopes: list[str] = Field(
+        default_factory=lambda: list(AWS_SCOPES), min_length=1, max_length=len(AWS_SCOPES)
+    )
+
+    @model_validator(mode="after")
+    def selected_resource_boundary(self) -> SharedAwsConnectionCreate:
+        if self.coverage_mode == "selected-resource" or self.selected_resource is not None:
+            from denali.connections.aws_selected_resource import parse_selection
+
+            selection = parse_selection(
+                self.selected_resource.model_dump() if self.selected_resource else None
+            )
+            if (
+                self.coverage_mode != "selected-resource"
+                or self.declared_scopes != ["aws.code_to_cloud"]
+                or self.regions != [selection.region]
+                or self.deployment_region != selection.region
+                or self.account_id != selection.account_id
+                or self.partition != selection.partition
+            ):
+                raise ValueError(
+                    "selected-resource setup requires its exact account, Region and scope"
+                )
+        return self
+
+
+class SharedAwsReadProbeInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    region: str = Field(min_length=5, max_length=32, pattern=r"^[a-z]{2}(?:-[a-z]+)+-[0-9]+$")
+
+
+class SharedAwsUseInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    region: str | None = Field(
+        default=None, min_length=5, max_length=32, pattern=r"^[a-z]{2}(?:-[a-z]+)+-[0-9]+$"
+    )
+    coverage_mode: Literal["automatic", "selected", "selected-resource"] = AWS_COVERAGE_SELECTED
+    selected_resource: AwsSelectedResource | None = None
+    regions: list[Annotated[str, Field(pattern=r"^[a-z]{2}(?:-[a-z]+)+-[0-9]+$")]] = Field(
+        default_factory=list, max_length=40
+    )
+    deployment_region: str | None = Field(
+        default=None, min_length=5, max_length=32, pattern=r"^[a-z]{2}(?:-[a-z]+)+-[0-9]+$"
+    )
+    declared_scopes: list[str] = Field(
+        default_factory=lambda: [AWS_SCOPE_BEDROCK_AGENTS],
+        min_length=1,
+        max_length=len(AWS_SCOPES),
+    )
+
+    @model_validator(mode="after")
+    def selected_boundary(self) -> SharedAwsUseInput:
+        if self.coverage_mode == "selected-resource" or self.selected_resource is not None:
+            from denali.connections.aws_selected_resource import parse_selection
+
+            selection = parse_selection(
+                self.selected_resource.model_dump() if self.selected_resource else None
+            )
+            if (
+                self.coverage_mode != "selected-resource"
+                or self.declared_scopes != ["aws.code_to_cloud"]
+                or self.region is not None
+                or self.regions != [selection.region]
+                or self.deployment_region not in {None, selection.region}
+            ):
+                raise ValueError("selected-resource attachment requires exact Region and scope")
+            self.deployment_region = selection.region
+            return self
+        if self.region is not None:
+            if (
+                self.regions
+                or self.coverage_mode != AWS_COVERAGE_SELECTED
+                or self.deployment_region not in {None, self.region}
+            ):
+                raise ValueError("legacy Region cannot be combined with another coverage boundary")
+            self.regions = [self.region]
+            self.deployment_region = self.region
+        if len(set(self.regions)) != len(self.regions):
+            raise ValueError("shared AWS Regions must be unique")
+        if self.coverage_mode == AWS_COVERAGE_SELECTED:
+            if not self.regions:
+                raise ValueError("selected coverage requires Regions")
+            self.deployment_region = self.deployment_region or self.regions[0]
+            if self.deployment_region not in self.regions:
+                raise ValueError("deployment Region must be selected")
+        else:
+            if self.regions:
+                raise ValueError("automatic coverage discovers enabled Regions")
+            self.deployment_region = self.deployment_region or "us-east-1"
+        if not set(self.declared_scopes) <= set(AWS_SCOPES) or len(
+            set(self.declared_scopes)
+        ) != len(self.declared_scopes):
+            raise ValueError("invalid shared AWS scopes")
+        return self
+
+
+class SharedGitHubUseInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    declared_scopes: list[str] = Field(
+        default_factory=lambda: list(GITHUB_SCOPES), min_length=1, max_length=len(GITHUB_SCOPES)
+    )
+    repository_ids: list[Annotated[int, Field(strict=True, gt=0)]] | None = Field(
+        default=None, min_length=1, max_length=500
+    )
+
+    @model_validator(mode="after")
+    def valid_scopes(self) -> SharedGitHubUseInput:
+        if (
+            len(set(self.declared_scopes)) != len(self.declared_scopes)
+            or not set(self.declared_scopes) <= set(GITHUB_SCOPES)
+            or "github.repository_metadata" not in self.declared_scopes
+        ):
+            raise ValueError("invalid shared GitHub scopes")
+        if self.repository_ids is not None and len(set(self.repository_ids)) != len(
+            self.repository_ids
+        ):
+            raise ValueError("shared GitHub repository IDs are duplicated")
+        return self
+
+
+class SharedGitHubSetupInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: UUID = Field(default_factory=uuid4)
+    connection_id: UUID | None = None
+    platform_connection_id: UUID | None = None
+
+
+class SharedGcpProject(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(pattern=r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$")
+    number: str = Field(pattern=r"^[0-9]{6,20}$")
+
+
+class SharedGcpUseInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    declared_scopes: list[str] = Field(min_length=1, max_length=4)
+
+    @model_validator(mode="after")
+    def check_scopes(self):
+        if len(set(self.declared_scopes)) != len(self.declared_scopes) or not set(
+            self.declared_scopes
+        ) <= set(GCP_SCOPES):
+            raise ValueError("invalid shared Google Cloud scopes")
+        return self
+
+
+class SharedGcpCreate(SharedGcpUseInput):
+    request_id: UUID
+    display_name: str = Field(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9 _.()-]+$")
+    projects: list[SharedGcpProject] = Field(min_length=1, max_length=8)
+
+    @model_validator(mode="after")
+    def check_projects(self):
+        selected_projects([project.model_dump() for project in self.projects])
+        if not self.display_name.strip():
+            raise ValueError("display_name must not be blank")
+        self.display_name = self.display_name.strip()
+        self.projects.sort(key=lambda project: project.id)
+        self.declared_scopes.sort()
+        return self
+
+
+class SharedGcpDelete(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    confirmation_name: str = Field(min_length=1, max_length=100)
+
+
+class SharedWorkspaceSetup(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_id: UUID
+    request_id: UUID
+    declared_scopes: list[str] = Field(default_factory=lambda: list(GOOGLE_WORKSPACE_SCOPES))
+
+    @model_validator(mode="after")
+    def fixed_bundle(self):
+        if not full_bundle(self.declared_scopes):
+            raise ValueError("Workspace requires the fixed two-plane bundle")
+        return self
+
+
+class SharedWorkspaceAttach(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class SharedMicrosoftUseInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    declared_scopes: list[str] = Field(min_length=1, max_length=5)
+
+    @model_validator(mode="after")
+    def check_scopes(self):
+        scopes = set(self.declared_scopes)
+        if len(scopes) != len(self.declared_scopes) or not (
+            scopes <= set(SHARED_AZURE_SCOPES) or scopes == set(ENTRA_SCOPES)
+        ):
+            raise ValueError("invalid shared Microsoft scopes")
+        self.declared_scopes.sort()
+        return self
+
+
+class SharedMicrosoftSubscription(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: UUID
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+
+
+class SharedMicrosoftCreate(SharedMicrosoftUseInput):
+    request_id: UUID
+    display_name: str = Field(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9 _.()-]+$")
+    tenant_id: UUID
+    subscriptions: list[SharedMicrosoftSubscription] | None = Field(
+        default=None, min_length=1, max_length=8
+    )
+
+    @model_validator(mode="after")
+    def check_plan(self):
+        if not self.display_name.strip():
+            raise ValueError("display_name must not be blank")
+        self.display_name = self.display_name.strip()
+        if self.subscriptions is not None:
+            selected_subscriptions(
+                [item.model_dump(mode="json", exclude_none=True) for item in self.subscriptions]
+            )
+            self.subscriptions.sort(key=lambda item: str(item.id))
+        return self
 
 
 class AzureConnectionCreate(BaseModel):
@@ -717,6 +1160,96 @@ ConnectionCreate = Annotated[
 ]
 
 
+class GatewayConnectionGuard(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_org_id: str = Field(min_length=5, max_length=128, pattern=r"^org_[A-Za-z0-9]+$")
+    confirmed: Literal[True]
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_confirmation(cls, value):
+        if not isinstance(value, dict) or value.get("confirmed") is not True:
+            raise ValueError("explicit confirmation is required")
+        return value
+
+
+class GatewayConnectionCreate(GatewayConnectionGuard):
+    action: Literal["create"]
+    connection: ConnectionCreate
+
+
+class GatewayConnectionSetupLaunch(GatewayConnectionGuard):
+    action: Literal["setup-launch"]
+    connection_id: UUID
+    provider: Literal["aws", "azure", "entra", "gcp", "github", "azure_repos"]
+
+
+class GatewayConnectionSetupComplete(GatewayConnectionGuard):
+    action: Literal["setup-complete"]
+    connection_id: UUID
+    provider: Literal["azure", "gcp", "google_workspace", "azure_repos"]
+    completion_code: str | None = Field(default=None, min_length=16, max_length=32768)
+    repository_ids: list[UUID] | None = Field(default=None, min_length=1, max_length=500)
+
+    @model_validator(mode="after")
+    def require_provider_completion(self):
+        if self.provider in {"azure", "gcp"}:
+            if self.completion_code is None or self.repository_ids is not None:
+                raise ValueError("this provider requires only a completion_code")
+        elif self.provider == "azure_repos":
+            if self.repository_ids is None or self.completion_code is not None:
+                raise ValueError("Azure Repos requires only repository_ids")
+        elif self.completion_code is not None or self.repository_ids is not None:
+            raise ValueError("Workspace completion accepts no provider payload")
+        return self
+
+
+class GatewayConnectionDisable(GatewayConnectionGuard):
+    action: Literal["disable", "delete"]
+    connection_id: UUID
+    confirmation_name: str = Field(min_length=1, max_length=120)
+
+
+class GatewaySharedConnectionCreate(GatewayConnectionGuard):
+    action: Literal["shared-create"]
+    connection: SharedAwsConnectionCreate
+
+
+class GatewaySharedConnectionAttach(GatewayConnectionGuard):
+    action: Literal["shared-attach"]
+    connection_id: UUID
+    region: str = Field(min_length=5, max_length=32, pattern=r"^[a-z]{2}(?:-[a-z]+)+-[0-9]+$")
+    declared_scopes: list[str] = Field(min_length=1, max_length=len(AWS_SCOPES))
+
+
+class GatewaySharedConnectionControl(GatewayConnectionGuard):
+    action: Literal["shared-disable", "shared-validate", "shared-probe"]
+    connection_id: UUID
+    confirmation_account_id: str = Field(pattern=r"^[0-9]{12}$")
+    region: str | None = Field(
+        default=None, min_length=5, max_length=32, pattern=r"^[a-z]{2}(?:-[a-z]+)+-[0-9]+$"
+    )
+
+    @model_validator(mode="after")
+    def require_probe_region(self):
+        if (self.action == "shared-probe") != (self.region is not None):
+            raise ValueError("only shared-probe requires a region")
+        return self
+
+
+GatewayConnectionAction = Annotated[
+    GatewayConnectionCreate
+    | GatewayConnectionSetupLaunch
+    | GatewayConnectionSetupComplete
+    | GatewayConnectionDisable
+    | GatewaySharedConnectionCreate
+    | GatewaySharedConnectionAttach
+    | GatewaySharedConnectionControl,
+    Field(discriminator="action"),
+]
+
+
 def create_app(
     *,
     repository: InventoryReader | None = None,
@@ -749,12 +1282,17 @@ def create_app(
     tenant_id: str | None = None,
     auth_mode: Literal["local", "clerk"] | None = None,
     authenticator: RequestAuthenticator | None = None,
+    results_gateway_verifier: GatewayVerifier | None = None,
+    gateway_membership_checker: MembershipChecker | None = None,
     clerk_organization_admin: ClerkOrganizationAdmin | None = None,
     validation_dispatcher: Callable[[str], str | None] | None = None,
     collection_dispatcher: Callable[[str], str | None] | None = None,
     vulnerability_import_dispatcher: Callable[[str], str | None] | None = None,
     evidence_report_store: EvidenceReportStore | None = None,
     github_actions_token_verifier: GitHubActionsTokenVerifier | None = None,
+    shared_connections_client: SharedConnectionsClient | None = None,
+    resource_write_service: RemediationService | None = None,
+    resource_write_dispatcher: Callable[[str], str | None] | None = None,
     migrate_on_start: bool = True,
 ) -> FastAPI:
     configured_dsn = os.environ.get("DENALI_DSN")
@@ -762,9 +1300,34 @@ def create_app(
     configured_auth_mode = auth_mode or os.environ.get("DENALI_AUTH_MODE", "local")
     if configured_auth_mode not in {"local", "clerk"}:
         raise ValueError("DENALI_AUTH_MODE must be 'local' or 'clerk'")
+    configured_execution = (
+        DeploymentExecution.from_environment(os.environ)
+        if configured_auth_mode == "clerk" else DeploymentExecution()
+    )
+    if configured_auth_mode == "clerk":
+        configured_execution.verify_database(os.environ)
     configured_authenticator = authenticator or (
         ClerkAuthenticator.from_environment() if configured_auth_mode == "clerk" else None
     )
+    configured_results_gateway_verifier = results_gateway_verifier
+    if configured_results_gateway_verifier is None and configured_auth_mode == "clerk":
+        gateway_machine_id = os.environ.get("DENALI_RESULTS_GATEWAY_MACHINE_ID", "")
+        receiver_machine_id = os.environ.get("DENALI_RESULTS_RECEIVER_MACHINE_ID", "")
+        if gateway_machine_id or receiver_machine_id:
+            configured_results_gateway_verifier = ClerkGatewayVerifier(
+                os.environ.get("DENALI_PLATFORM_MACHINE_SECRET_KEY", ""),
+                gateway_machine_id,
+                receiver_machine_id,
+            )
+    configured_gateway_membership_checker = gateway_membership_checker
+    if (
+        configured_gateway_membership_checker is None
+        and configured_results_gateway_verifier is not None
+        and os.environ.get("CLERK_SECRET_KEY")
+    ):
+        configured_gateway_membership_checker = ClerkMembershipChecker(
+            os.environ["CLERK_SECRET_KEY"]
+        )
     configured_clerk_organization_admin = clerk_organization_admin
     if (
         configured_clerk_organization_admin is None
@@ -785,6 +1348,9 @@ def create_app(
     configured_github_app = github_app_client or _github_app_from_environment()
     configured_azure_repos_client = azure_repos_client or _azure_repos_client_from_environment()
     configured_evidence_store = evidence_report_store or _evidence_store_from_environment()
+    configured_shared_connections_client = (
+        shared_connections_client or SharedConnectionsClient.from_environment()
+    )
     configured_github_actions_verifier = github_actions_token_verifier
     if (
         configured_github_actions_verifier is None
@@ -812,30 +1378,53 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        canary = configured_auth_mode == "clerk" and configured_execution.mode == "canary"
         if repository is not None:
-            app.state.repository = repository
+            if canary:
+                if not isinstance(repository, PostgresInventoryRepository):
+                    raise ValueError("canary requires the read-only PostgreSQL repository")
+                app.state.repository = repository.as_read_only()
+            else:
+                app.state.repository = repository
         elif configured_dsn:
-            if migrate_on_start:
+            if migrate_on_start and configured_auth_mode == "local":
                 migrate(configured_dsn)
-            app.state.repository = PostgresInventoryRepository(configured_dsn)
+            app.state.repository = PostgresInventoryRepository(configured_dsn, read_only=canary)
         else:
             app.state.repository = None
+        app.state.deployment_execution = configured_execution
         app.state.tenant_id = configured_tenant
         app.state.auth_mode = configured_auth_mode
         app.state.authenticator = configured_authenticator
+        app.state.results_gateway_verifier = configured_results_gateway_verifier
+        app.state.gateway_membership_checker = configured_gateway_membership_checker
+        app.state.resource_write_service = resource_write_service or (
+            RemediationService.from_environment(
+                app.state.repository, configured_gateway_membership_checker
+            )
+        )
+        app.state.resource_write_dispatcher = resource_write_dispatcher
         app.state.clerk_organization_admin = configured_clerk_organization_admin
         app.state.validation_dispatcher = validation_dispatcher
         app.state.collection_dispatcher = collection_dispatcher
         app.state.vulnerability_import_dispatcher = vulnerability_import_dispatcher
         app.state.evidence_report_store = configured_evidence_store
+        app.state.shared_connections_client = configured_shared_connections_client
         app.state.github_actions_token_verifier = configured_github_actions_verifier
         app.state.connection_validator = connection_validator or AwsConnectionValidator()
-        app.state.azure_connection_validator = (
-            azure_connection_validator or AzureConnectionValidator()
+        app.state.azure_connection_validator = MicrosoftValidatorRouter(
+            "azure",
+            azure_connection_validator or AzureConnectionValidator(),
+            configured_shared_connections_client,
         )
-        app.state.entra_connection_validator = entra_connection_validator or (
-            EntraConnectionValidator(configured_entra_client)
-            if configured_entra_client is not None
+        native_entra_validator = entra_connection_validator or (
+            EntraConnectionValidator(configured_entra_client) if configured_entra_client else None
+        )
+        app.state.entra_connection_validator = (
+            MicrosoftValidatorRouter(
+                "entra", native_entra_validator, configured_shared_connections_client
+            )
+            if native_entra_validator or configured_shared_connections_client
             else None
         )
         app.state.google_workspace_connection_validator = google_workspace_connection_validator or (
@@ -850,11 +1439,14 @@ def create_app(
         app.state.google_workspace_operator = configured_workspace_operator
         app.state.gcp_principal_provisioner = configured_gcp_provisioner
         app.state.gcp_setup_launcher = configured_gcp_launcher
-        app.state.azure_deployment_collector = (
-            azure_deployment_collector or AzureConnectionDeploymentCollector()
+        app.state.azure_deployment_collector = MicrosoftCollectorRouter(
+            "azure",
+            azure_deployment_collector or AzureConnectionDeploymentCollector(),
+            configured_shared_connections_client,
         )
-        app.state.azure_agent_runtime_collector = (
-            azure_agent_runtime_collector or AzureConnectionAgentRuntimeCollector()
+        app.state.azure_agent_runtime_collector = AzureRuntimeCollectorRouter(
+            azure_agent_runtime_collector or AzureConnectionAgentRuntimeCollector(),
+            configured_shared_connections_client,
         )
         app.state.aws_deployment_collector = (
             aws_deployment_collector or AwsConnectionDeploymentCollector()
@@ -866,30 +1458,59 @@ def create_app(
             gcp_deployment_collector or GcpConnectionDeploymentCollector()
         )
         app.state.github_app_client = configured_github_app
-        app.state.github_connection_validator = github_connection_validator or (
+        legacy_github_validator = github_connection_validator or (
             GitHubConnectionValidator(configured_github_app)
             if configured_github_app is not None
             else None
         )
-        app.state.github_repository_collector = github_repository_collector or (
+        legacy_github_collector = github_repository_collector or (
             GitHubRepositoryCollector(configured_github_app)
             if configured_github_app is not None
             else None
         )
+        app.state.github_connection_validator = (
+            GitHubValidatorRouter(legacy_github_validator, configured_shared_connections_client)
+            if configured_shared_connections_client is not None
+            else legacy_github_validator
+        )
+        app.state.github_repository_collector = (
+            GitHubCollectorRouter(legacy_github_collector, configured_shared_connections_client)
+            if configured_shared_connections_client is not None
+            else legacy_github_collector
+        )
         app.state.azure_repos_client = configured_azure_repos_client
-        app.state.azure_repos_connection_validator = azure_repos_connection_validator or (
+        native_azure_repos_validator = azure_repos_connection_validator or (
             AzureReposConnectionValidator(configured_azure_repos_client)
             if configured_azure_repos_client is not None
             else None
         )
-        app.state.azure_repos_repository_collector = azure_repos_repository_collector or (
+        native_azure_repos_collector = azure_repos_repository_collector or (
             AzureReposRepositoryCollector(configured_azure_repos_client)
             if configured_azure_repos_client is not None
             else None
         )
-        app.state.entra_connection_collector = entra_connection_collector or (
-            EntraConnectionCollector(configured_entra_client)
-            if configured_entra_client is not None
+        app.state.azure_repos_connection_validator = (
+            AzureReposValidatorRouter(
+                native_azure_repos_validator, configured_shared_connections_client
+            )
+            if configured_shared_connections_client
+            else native_azure_repos_validator
+        )
+        app.state.azure_repos_repository_collector = (
+            AzureReposCollectorRouter(
+                native_azure_repos_collector, configured_shared_connections_client
+            )
+            if configured_shared_connections_client
+            else native_azure_repos_collector
+        )
+        native_entra_collector = entra_connection_collector or (
+            EntraConnectionCollector(configured_entra_client) if configured_entra_client else None
+        )
+        app.state.entra_connection_collector = (
+            MicrosoftCollectorRouter(
+                "entra", native_entra_collector, configured_shared_connections_client
+            )
+            if native_entra_collector or configured_shared_connections_client
             else None
         )
         app.state.google_workspace_connection_collector = google_workspace_connection_collector or (
@@ -897,6 +1518,15 @@ def create_app(
             if configured_workspace_operator is not None
             else None
         )
+        if configured_shared_connections_client is not None:
+            app.state.google_workspace_connection_validator = WorkspaceValidatorRouter(
+                app.state.google_workspace_connection_validator,
+                configured_shared_connections_client,
+            )
+            app.state.google_workspace_connection_collector = WorkspaceCollectorRouter(
+                app.state.google_workspace_connection_collector,
+                configured_shared_connections_client,
+            )
         app.state.onboarding_validation_timeout = onboarding_validation_timeout
         app.state.onboarding_validation_retry = onboarding_validation_retry
         app.state.active_connection_validations = set()
@@ -929,8 +1559,266 @@ def create_app(
         allow_headers=["Authorization", "Content-Type"],
     )
 
+    from denali.integrations.native_connection_settings import NativeConnectionSettingsUnavailable
+
+    @app.exception_handler(NativeConnectionSettingsUnavailable)
+    async def native_connection_settings_unavailable(
+        request: Request, error: NativeConnectionSettingsUnavailable,
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=503, content={"detail": "native connection settings unavailable"},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error_without_capability_material(
+        request: Request, error: RequestValidationError
+    ):
+        if any(
+            request.url.path == prefix or request.url.path.startswith(prefix + "/")
+            for prefix in (
+                "/v1/shared/connections/gcp",
+                "/v1/shared/connections/aws",
+                "/v1/shared/connections/github",
+                "/v1/shared/connections/google-workspace",
+                "/v1/shared/connections/azure",
+                "/v1/shared/connections/entra",
+                "/v1/shared/connections/azure-repos",
+                "/v1/connections/onboarding",
+            )
+        ):
+            # Rejected JSON/URL values can contain accidental customer credentials.
+            # Keyless onboarding never accepts or reflects that material.
+            return JSONResponse(
+                status_code=422, content={"detail": "invalid shared connection request"}
+            )
+        if request.url.path == "/internal/v1/capabilities/connections/actions":
+            return JSONResponse(status_code=422, content={"detail": "invalid connection action"})
+        if request.url.path == "/internal/v1/capabilities/vulnerabilities/imports":
+            # FastAPI's default errors include the rejected input. Reports and
+            # accidental credentials must never be reflected into tool results.
+            return JSONResponse(status_code=422, content={"detail": "invalid evidence import"})
+        if request.url.path == RESOURCE_ACTION_PATH or request.url.path.startswith(
+            "/v1/resource-writes/"
+        ):
+            return JSONResponse(status_code=422, content={"detail": "invalid resource action"})
+        return await request_validation_exception_handler(request, error)
+
+    from psycopg.errors import ReadOnlySqlTransaction
+
+    @app.exception_handler(ReadOnlySqlTransaction)
+    async def canary_read_only_failure(request: Request, error: ReadOnlySqlTransaction):
+        return JSONResponse(
+            status_code=503, content={"detail": "read-only deployment refused a state change"},
+            headers={"Cache-Control": "no-store"},
+        )
+
     @app.middleware("http")
     async def authenticate_request_context(request: Request, call_next: Callable[..., Any]):
+        original_path = request.scope["path"]
+        if configured_auth_mode == "clerk" and not configured_execution.is_active and not (
+            configured_execution.mode == "canary"
+            and canary_read_allowed(request.method, original_path)
+        ):
+            safe_metadata = request.method in {"GET", "HEAD"} and original_path in {
+                "/healthz", "/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json",
+            }
+            if safe_metadata:
+                return await call_next(request)
+            # Keep Clerk's unauthenticated boundary without resolving a tenant.
+            # Callbacks/CI and internal protocols must stop before consuming
+            # one-time state, reading a body or entering their own handlers.
+            if not original_path.startswith("/internal/") and not _is_public_request(request):
+                verifier = request.app.state.authenticator
+                if verifier is None:
+                    return JSONResponse(
+                        status_code=503, content={"detail": "authentication unavailable"},
+                        headers={"Cache-Control": "no-store"},
+                    )
+                try:
+                    await run_in_threadpool(verifier.authenticate, request)
+                except AuthenticationError as error:
+                    return JSONResponse(
+                        status_code=401, content={"detail": str(error)},
+                        headers={"WWW-Authenticate": "Bearer", "Cache-Control": "no-store"},
+                    )
+                except AuthorizationError as error:
+                    return JSONResponse(
+                        status_code=403, content={"detail": str(error)},
+                        headers={"Cache-Control": "no-store"},
+                    )
+            return JSONResponse(
+                status_code=503, content={"detail": "deployment is not accepting application work"},
+                headers={"Cache-Control": "no-store", "Retry-After": "30"},
+            )
+        legacy_read = request.method == "GET" and original_path in {
+            "/internal/v1/results/summary",
+            "/internal/v1/results/findings",
+            "/internal/v1/results/coverage",
+        }
+        capability_read = request.method == "GET" and original_path.startswith(
+            "/internal/v1/capabilities/"
+        )
+        capability_write = (
+            (
+                request.method == "POST"
+                and original_path
+                in {
+                    "/internal/v1/capabilities/vulnerabilities/imports",
+                    "/internal/v1/capabilities/connections/actions",
+                    RESOURCE_ACTION_PATH,
+                }
+            )
+            or (
+                request.method == "PATCH"
+                and re.fullmatch(
+                    r"/internal/v1/capabilities/assets/[^/]{1,128}/governance",
+                    original_path,
+                )
+                is not None
+            )
+            or (
+                request.method == "POST"
+                and re.fullmatch(
+                    r"/internal/v1/capabilities/detections/[^/]{1,128}/responses",
+                    original_path,
+                )
+                is not None
+            )
+            or (
+                request.method == "PATCH"
+                and re.fullmatch(
+                    r"/internal/v1/capabilities/detections/[^/]{1,128}/responses/[^/]{1,128}",
+                    original_path,
+                )
+                is not None
+            )
+            or (
+                request.method == "POST"
+                and re.fullmatch(
+                    r"/internal/v1/capabilities/connections/[^/]{1,128}/(?:validate|collect)",
+                    original_path,
+                )
+                is not None
+            )
+        )
+        if original_path.startswith("/internal/v1/") and not (
+            legacy_read or capability_read or capability_write
+        ):
+            return JSONResponse(status_code=404, content={"detail": "not found"})
+        if legacy_read or capability_read or capability_write:
+            verifier = request.app.state.results_gateway_verifier
+            if request.app.state.auth_mode != "clerk" or verifier is None:
+                return JSONResponse(status_code=404, content={"detail": "not found"})
+            authorization = request.headers.get("authorization", "")
+            token = authorization[7:].strip() if authorization.startswith("Bearer ") else ""
+            purpose = "denali:write" if capability_write else "results:read"
+            if original_path == RESOURCE_ACTION_PATH:
+                body = bytearray()
+                async for chunk in request.stream():
+                    if len(body) + len(chunk) > 65536:
+                        return JSONResponse(
+                            status_code=413, content={"detail": "resource action too large"}
+                        )
+                    body.extend(chunk)
+                request._body = bytes(body)
+                try:
+                    fields = json.loads(body)
+                    purpose = RESOURCE_PURPOSES[fields["resource_action"]]
+                except (ValueError, UnicodeDecodeError, KeyError, TypeError):
+                    return JSONResponse(
+                        status_code=422, content={"detail": "invalid resource action"}
+                    )
+                request.state.resource_write_purpose = purpose
+            if original_path == "/internal/v1/capabilities/connections/actions":
+                # The action discriminant selects a required purpose, not authority.
+                # The machine verifier still authenticates that exact purpose below.
+                body = bytearray()
+                async for chunk in request.stream():
+                    if len(body) + len(chunk) > 65536:
+                        return JSONResponse(
+                            status_code=413, content={"detail": "action is too large"}
+                        )
+                    body.extend(chunk)
+                request._body = bytes(body)
+                try:
+                    action_fields = json.loads(body)
+                except (ValueError, UnicodeDecodeError):
+                    return JSONResponse(
+                        status_code=422, content={"detail": "invalid connection action"}
+                    )
+                if not isinstance(action_fields, dict):
+                    return JSONResponse(
+                        status_code=422, content={"detail": "invalid connection action"}
+                    )
+                if action_fields.get("action") in {"disable", "delete", "shared-disable"}:
+                    purpose = "denali:connections:destructive"
+            principal = await run_in_threadpool(verifier.verify, token, purpose=purpose)
+            if principal is None:
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "invalid gateway token"},
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+            checker = request.app.state.gateway_membership_checker
+            if checker is None:
+                return JSONResponse(
+                    status_code=503, content={"detail": "membership lookup unavailable"}
+                )
+            try:
+                role = await run_in_threadpool(
+                    checker.role, principal.organization_id, principal.user_id
+                )
+            except Exception:
+                return JSONResponse(
+                    status_code=503, content={"detail": "membership lookup unavailable"}
+                )
+            if role not in {"admin", "member"} or (capability_write and role != "admin"):
+                return JSONResponse(status_code=403, content={"detail": "forbidden"})
+            repo = request.app.state.repository
+            lookup_tenant = getattr(repo, "lookup_tenant", None)
+            if lookup_tenant is None:
+                return JSONResponse(
+                    status_code=503, content={"detail": "tenant lookup unavailable"}
+                )
+            tenant_id = await run_in_threadpool(lookup_tenant, principal.organization_id)
+            if tenant_id is None:
+                return JSONResponse(status_code=404, content={"detail": "not found"})
+            request.state.denali_auth = AuthContext(
+                principal.user_id, principal.organization_id, role
+            )
+            request.state.denali_tenant_id = tenant_id
+            if original_path == "/internal/v1/capabilities/vulnerabilities/imports":
+                if request.query_params:
+                    return JSONResponse(
+                        status_code=422, content={"detail": "unsupported query parameter"}
+                    )
+                body = bytearray()
+                async for chunk in request.stream():
+                    if len(body) + len(chunk) > MAX_GATEWAY_IMPORT_BYTES:
+                        return JSONResponse(
+                            status_code=413,
+                            content={"detail": "evidence import exceeds gateway limit"},
+                        )
+                    body.extend(chunk)
+                request._body = bytes(body)
+            if capability_read:
+                operation = original_path.removeprefix("/internal/v1/capabilities/")
+                if operation.startswith("shared-jira-") and not shared_jira.shared_jira_enabled():
+                    return JSONResponse(status_code=404, content={"detail": "not found"})
+                try:
+                    path, query = read_route(operation, request.query_params)
+                except HTTPException as error:
+                    return JSONResponse(
+                        status_code=error.status_code, content={"detail": error.detail}
+                    )
+                request.scope["path"] = path
+                request.scope["raw_path"] = path.encode()
+                request.scope["query_string"] = query
+                request.state.denali_capability = operation
+            response = await call_next(request)
+            response.headers["Cache-Control"] = "no-store"
+            return response
         if request.app.state.auth_mode == "local" or _is_public_request(request):
             return await call_next(request)
         authenticator = request.app.state.authenticator
@@ -952,12 +1840,20 @@ def create_app(
             return JSONResponse(
                 status_code=503, content={"detail": "Denali storage is not configured"}
             )
-        resolve_tenant = getattr(repo, "resolve_tenant", None)
+        resolve_tenant = getattr(
+            repo, "lookup_tenant" if configured_execution.mode == "canary" else "resolve_tenant",
+            None,
+        )
         if resolve_tenant is None:
             return JSONResponse(
                 status_code=503, content={"detail": "tenant mapping is not configured"}
             )
         tenant_id = await run_in_threadpool(resolve_tenant, identity.organization_id)
+        if tenant_id is None:
+            return JSONResponse(
+                status_code=404, content={"detail": "workspace is not provisioned"},
+                headers={"Cache-Control": "no-store"},
+            )
         request.state.denali_auth = identity
         request.state.denali_tenant_id = tenant_id
         if _requires_admin(request) and not identity.can_write:
@@ -1006,12 +1902,17 @@ def create_app(
 
         create_job = getattr(repo, "create_connection_validation_job", None)
         if create_job is not None:
-            job, created = create_job(
-                current_tenant,
-                connection_id,
-                wait_for_credentials=wait_for_credentials,
-                wait_for_healthy=wait_for_healthy,
-            )
+            try:
+                job, created = create_job(
+                    current_tenant,
+                    connection_id,
+                    wait_for_credentials=wait_for_credentials,
+                    wait_for_healthy=wait_for_healthy,
+                )
+            except ValueError:
+                raise HTTPException(
+                    status_code=409, detail="connection is no longer active"
+                ) from None
             if not created:
                 return {"status": "already_running", "connection_id": connection_id}
             job_id = str(job["id"])
@@ -1057,7 +1958,13 @@ def create_app(
                     credentials_pending = (
                         wait_for_credentials and validation["credential_state"] != "passed"
                     )
-                    coverage_pending = wait_for_healthy and validation["health_state"] != "healthy"
+                    from denali.connections.aws_selected_resource import selected_validation_passed
+
+                    coverage_pending = (
+                        wait_for_healthy
+                        and validation["health_state"] != "healthy"
+                        and not selected_validation_passed(target, validation)
+                    )
                     if not (credentials_pending or coverage_pending) or monotonic() >= deadline:
                         repo.record_connection_validation(current_tenant, connection_id, validation)
                         return
@@ -1080,6 +1987,7 @@ def create_app(
         collector: Any,
         unavailable_detail: str,
         dispatch_failure_detail: str,
+        retry_of: str | None = None,
     ) -> dict[str, str] | None:
         connection_id = str(target["id"])
         if collector is None:
@@ -1087,11 +1995,21 @@ def create_app(
         create_job = getattr(repo, "create_connection_collection_job", None)
         if create_job is None:
             return None
-        job, created = create_job(
-            current_tenant,
-            connection_id,
-            collection_kind=collection_kind,
-        )
+        try:
+            job, created = create_job(
+                current_tenant,
+                connection_id,
+                collection_kind=collection_kind,
+                **({"retry_incomplete": True, "retry_of": retry_of} if retry_of else {}),
+            )
+        except ValueError:
+            if retry_of:
+                raise HTTPException(
+                    status_code=409,
+                    detail="No compatible incomplete result is current. "
+                    "Refresh status or collect all repositories.",
+                ) from None
+            raise HTTPException(status_code=409, detail="connection is no longer active") from None
         if not created:
             return {"status": "already_running", "connection_id": connection_id}
         job_id = str(job["id"])
@@ -1102,6 +2020,17 @@ def create_app(
                 if call_id:
                     repo.set_connection_collection_call_id(job_id, call_id)
             except Exception as error:
+                if collection_kind == "github_source":
+                    # Dispatch may have succeeded before its acknowledgement or
+                    # call-ID write failed. Preserve the durable job for the
+                    # GitHub reconciler rather than failing a live worker.
+                    logger.warning(
+                        "GitHub initial collection dispatch is unconfirmed (%s)",
+                        type(error).__name__,
+                        extra={"tenant_id": current_tenant, "connection_id": connection_id,
+                               "job_id": job_id, "error_type": type(error).__name__},
+                    )
+                    return {"status": "started", "connection_id": connection_id}
                 fail_job = getattr(repo, "fail_connection_collection_job", None)
                 if fail_job is not None:
                     fail_job(job_id, "Unable to dispatch collection worker.")
@@ -1118,6 +2047,9 @@ def create_app(
                 repo,
                 {collection_kind: collector},
                 job_id,
+                # Local Compose has no Modal continuation reconciler. Retain
+                # its bounded single-run collector; hosted uses the dispatcher.
+                resumable_github=False,
             )
         return {"status": "started", "connection_id": connection_id}
 
@@ -1171,6 +2103,8 @@ def create_app(
         repo: InventoryReader,
         current_tenant: str,
         target: dict[str, Any],
+        *,
+        retry_of: str | None = None,
     ) -> dict[str, str]:
         connection_id = str(target["id"])
         connection_key = (current_tenant, connection_id)
@@ -1185,6 +2119,7 @@ def create_app(
             collector=collector,
             unavailable_detail="GitHub source collection is not configured",
             dispatch_failure_detail="Unable to dispatch GitHub source collection",
+            retry_of=retry_of,
         )
         if durable_result is not None:
             return durable_result
@@ -1466,9 +2401,12 @@ def create_app(
         return RedirectResponse(os.environ.get("DENALI_WEB_URL", "http://127.0.0.1:3080"))
 
     @app.get("/healthz")
-    def health(request: Request) -> dict[str, str]:
+    def health(request: Request) -> dict[str, Any]:
         state = "ready" if request.app.state.repository is not None else "storage_unconfigured"
-        return {"status": state, "version": app.version}
+        result: dict[str, Any] = {"status": state, "version": app.version}
+        if configured_auth_mode == "clerk":
+            result["deployment"] = configured_execution.public_identity()
+        return result
 
     @app.get("/v1/context")
     def request_context(request: Request) -> dict[str, Any]:
@@ -1485,7 +2423,7 @@ def create_app(
             "tenant_id": tenant_id,
             "organization_id": identity.organization_id,
             "role": identity.role,
-            "can_write": identity.can_write,
+            "can_write": identity.can_write and configured_execution.mode != "canary",
         }
 
     @app.post("/v1/profile/organization/invitations/bulk")
@@ -1495,6 +2433,7 @@ def create_app(
         _context(request)
         identity, clerk_admin = _clerk_admin_context(request)
         emails = _normalized_emails(invitation.emails)
+        redirect_url = _clerk_invitation_redirect_url()
         results: list[dict[str, Any]] = []
         for email in emails:
             try:
@@ -1503,6 +2442,7 @@ def create_app(
                     inviter_user_id=identity.user_id,
                     email=email,
                     role=invitation.role,
+                    redirect_url=redirect_url,
                 )
                 results.append({"email": email, "status": "sent", "invitation_id": invitation_id})
             except ClerkAdminError:
@@ -1552,15 +2492,1613 @@ def create_app(
             ) from error
         return {"user_id": user_id, "email": email, "role": account.role}
 
+    @app.get("/v1/connections/catalog")
+    def connection_provider_catalog(request: Request, response: Response) -> dict[str, Any]:
+        _context(request)
+        state = request.app.state
+        client = state.shared_connections_client
+        identity = getattr(request.state, "denali_auth", None)
+        reason = (
+            "hosting_required"
+            if state.auth_mode != "clerk"
+            else "bridge_not_configured"
+            if client is None
+            else "organization_not_admitted"
+            if not client.allows_org(identity.organization_id)
+            else None
+        )
+        response.headers["Cache-Control"] = "no-store"
+        return provider_catalog(
+            native_available={
+                "aws": state.connection_validator is not None,
+                "azure": state.azure_connection_validator is not None,
+                "entra": state.entra_consent_client is not None,
+                "gcp": state.gcp_setup_launcher is not None,
+                "github": state.github_app_client is not None,
+                "google_workspace": state.google_workspace_operator is not None,
+                "azure_repos": state.azure_repos_client is not None,
+            },
+            shared_enabled={
+                "aws": True,
+                "github": shared_github_enabled(),
+                "gcp": shared_gcp_enabled(),
+                "azure": shared_microsoft_enabled("azure"),
+                "entra": shared_microsoft_enabled("entra"),
+                "google_workspace": shared_google_workspace_enabled(),
+                "azure_repos": shared_azure_repos_enabled(),
+            },
+            bridge_reason=reason,
+        )
+
+    @app.get("/v1/connections/onboarding")
+    def list_connection_onboarding(request: Request, response: Response) -> dict[str, Any]:
+        repo, tenant = _context(request)
+        response.headers["Cache-Control"] = "no-store"
+        return {
+            "items": [workflow_projection(row) for row in repo.list_connection_onboarding(tenant)]
+        }
+
+    @app.get("/v1/connections/onboarding/callback")
+    def connection_onboarding_callback(request: Request) -> RedirectResponse:
+        # This receipt restores navigation only. Platform/provider readiness must
+        # still be rechecked through authenticated inventory and exact selection.
+        params = request.query_params
+        if set(params) != {"state", "status"} or any(
+            len(params.getlist(key)) != 1 for key in params
+        ):
+            raise HTTPException(status_code=400, detail="invalid onboarding return")
+        if params["status"] not in {"succeeded", "failed"}:
+            raise HTTPException(status_code=400, detail="invalid onboarding return")
+        try:
+            digest = state_digest(params["state"])
+        except ValueError:
+            raise HTTPException(status_code=400, detail="invalid onboarding return") from None
+        repo = request.app.state.repository
+        if repo is None:
+            raise HTTPException(status_code=503, detail="onboarding is unavailable")
+        workflow = repo.consume_connection_onboarding_return(
+            digest, succeeded=params["status"] == "succeeded"
+        )
+        if workflow is None:
+            raise HTTPException(
+                status_code=400, detail="onboarding return is expired or already used"
+            )
+        return RedirectResponse(
+            f"/connections?onboarding={workflow['id']}",
+            status_code=303,
+            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+        )
+
+    @app.get("/v1/connections/onboarding/{workflow_id}")
+    def connection_onboarding_detail(
+        request: Request, response: Response, workflow_id: UUID
+    ) -> dict[str, Any]:
+        repo, tenant = _context(request)
+        row = repo.get_connection_onboarding(tenant, str(workflow_id))
+        if row is None:
+            raise HTTPException(status_code=404, detail="onboarding workflow not found")
+        response.headers["Cache-Control"] = "no-store"
+        return workflow_projection(row)
+
+    def _present_connections(request: Request, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        identity = getattr(request.state, "denali_auth", None)
+        # The canary proves saved data and rendering without consuming setup
+        # state, refreshing external credentials or calling the shared broker.
+        statuses = {} if configured_execution.mode == "canary" else platform_statuses(
+            rows,
+            client=request.app.state.shared_connections_client,
+            org=identity.organization_id if identity is not None else None,
+            enabled={
+                "aws": True,
+                "github": shared_github_enabled(),
+                "gcp": shared_gcp_enabled(),
+                "azure": shared_microsoft_enabled("azure"),
+                "entra": shared_microsoft_enabled("entra"),
+                "google_workspace": shared_google_workspace_enabled(),
+                "azure_repos": shared_azure_repos_enabled(),
+            },
+        )
+        return [
+            connection_presentation(
+                row,
+                can_write=(identity.can_write if identity is not None else True)
+                and configured_execution.mode != "canary",
+                platform=statuses.get(
+                    str((row.get("credential_reference") or {}).get("platform_connection_id"))
+                ),
+            )
+            for row in rows
+        ]
+
     @app.get("/v1/connections")
     def list_connections(request: Request) -> dict[str, Any]:
         repo, current_tenant = _context(request)
         rows = repo.list_connections(current_tenant)
-        return {"items": [_with_validation_state(request, current_tenant, row) for row in rows]}
+        return {
+            "items": _present_connections(
+                request, [_with_validation_state(request, current_tenant, row) for row in rows]
+            )
+        }
+
+    @app.get("/v1/connection-summaries")
+    def list_connection_summaries(
+        request: Request,
+        response: Response,
+        limit: int = Query(default=20, ge=1, le=100),
+        offset: int = Query(default=0, ge=0, le=100000),
+    ) -> dict[str, Any]:
+        repo, current_tenant = _context(request)
+        items, has_more = repo.list_connection_summaries(current_tenant, limit=limit, offset=offset)
+        response.headers["Cache-Control"] = "no-store"
+        return {"items": items, "limit": limit, "offset": offset, "has_more": has_more}
+
+    @app.get("/v1/connection-summaries/{connection_id}")
+    def connection_summary_detail(
+        request: Request, response: Response, connection_id: UUID
+    ) -> dict[str, Any]:
+        repo, current_tenant = _context(request)
+        row = repo.get_connection_summary(current_tenant, str(connection_id))
+        if row is None:
+            raise HTTPException(status_code=404, detail="connection not found")
+        response.headers["Cache-Control"] = "no-store"
+        return row
+
+    def _shared_connections_context(request: Request) -> tuple[SharedConnectionsClient, str]:
+        _context(request)
+        if request.app.state.auth_mode != "clerk":
+            raise HTTPException(status_code=503, detail="shared connections require Clerk hosting")
+        client = request.app.state.shared_connections_client
+        if client is None:
+            raise HTTPException(status_code=503, detail="shared connections are not configured")
+        clerk_org_id = request.state.denali_auth.organization_id
+        if not client.allows_org(clerk_org_id):
+            raise HTTPException(status_code=404, detail="shared connections are not available")
+        return client, clerk_org_id
+
+    def _shared_request(
+        request: Request,
+        method: str,
+        path: str,
+        *,
+        payload: dict[str, Any] | None = None,
+        expect_text: bool = False,
+        max_response_bytes: int | None = None,
+    ) -> dict[str, Any] | str:
+        client, clerk_org_id = _shared_connections_context(request)
+        try:
+            options = (
+                {"max_response_bytes": max_response_bytes} if max_response_bytes is not None else {}
+            )
+            return client.request(
+                method,
+                path,
+                clerk_org_id=clerk_org_id,
+                payload=payload,
+                expect_text=expect_text,
+                **options,
+            )
+        except SharedConnectionsError as error:
+            status_code = error.status_code
+            # A missing upstream list route is a broken configured bridge, not an
+            # invitation to silently fall back to Denali-managed AWS onboarding.
+            if path in {"/v1/connections", "/internal/v1/connections/gcp"} and status_code == 404:
+                status_code = 502
+            raise HTTPException(
+                status_code=status_code,
+                detail="shared connections request failed",
+            ) from error
+
+    def _shared_jira_request(
+        request: Request, method: str, path: str, *, payload: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        if not shared_jira.shared_jira_enabled():
+            raise HTTPException(status_code=404, detail="not found")
+        result = _shared_request(
+            request, method, path, payload=payload, max_response_bytes=1_100_000
+        )
+        if not isinstance(result, dict):
+            raise HTTPException(status_code=502, detail="shared Jira response invalid")
+        return result
+
+    def _shared_jira_status(request: Request, connection_id: UUID) -> dict[str, Any]:
+        value = _shared_jira_request(
+            request, "GET", f"/internal/v1/connections/jira/{connection_id}/status"
+        )
+        try:
+            return shared_jira.connection(value, expected_id=connection_id)
+        except ValueError as error:
+            raise HTTPException(status_code=502, detail="shared Jira response invalid") from error
+
+    @app.get("/internal/v1/shared/jira/connections")
+    def shared_jira_connections(
+        request: Request,
+        limit: int = Query(default=20, ge=1, le=100),
+        offset: int = Query(default=0, ge=0, le=100000),
+    ) -> dict[str, Any]:
+        value = _shared_jira_request(request, "GET", "/internal/v1/connections/jira")
+        try:
+            return shared_jira.connections(value, limit=limit, offset=offset)
+        except ValueError as error:
+            raise HTTPException(status_code=502, detail="shared Jira response invalid") from error
+
+    @app.get("/internal/v1/shared/jira/connections/{connection_id}/status")
+    def shared_jira_status(request: Request, connection_id: UUID) -> dict[str, Any]:
+        return _shared_jira_status(request, connection_id)
+
+    def _shared_jira_metadata(
+        request: Request,
+        connection_id: UUID,
+        *,
+        operation: str,
+        project_id: int | None,
+        limit: int = 20,
+        cursor: str | None = None,
+        issue_id: str | None = None,
+    ) -> dict[str, Any]:
+        status = _shared_jira_status(request, connection_id)
+        try:
+            selected = shared_jira.selected_projects(
+                status,
+                scope="jira.projects" if operation == "projects" else "jira.issues",
+                project_id=project_id,
+            )
+        except PermissionError as error:
+            raise HTTPException(status_code=403, detail="shared Jira read unavailable") from error
+        arguments: dict[str, Any] = (
+            {"limit": limit} if operation != "issue_detail" else {"issue_id": issue_id}
+        )
+        if operation == "issues":
+            arguments["project_id"] = project_id
+        payload: dict[str, Any] = {
+            "project_ids": selected,
+            "operation": operation,
+            "arguments": arguments,
+        }
+        if cursor is not None:
+            payload["cursor"] = cursor
+        value = _shared_jira_request(
+            request,
+            "POST",
+            f"/internal/v1/connections/jira/{connection_id}/read",
+            payload=payload,
+        )
+        try:
+            return shared_jira.read_result(
+                value, operation=operation, selected=selected, limit=limit, issue_id=issue_id
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=502, detail="shared Jira response invalid") from error
+
+    @app.get("/internal/v1/shared/jira/connections/{connection_id}/projects")
+    def shared_jira_projects(
+        request: Request,
+        connection_id: UUID,
+        limit: int = Query(default=20, ge=1, le=50),
+        cursor: str | None = Query(default=None, max_length=8192),
+    ) -> dict[str, Any]:
+        return _shared_jira_metadata(
+            request,
+            connection_id,
+            operation="projects",
+            project_id=None,
+            limit=limit,
+            cursor=cursor,
+        )
+
+    @app.get("/internal/v1/shared/jira/connections/{connection_id}/issues")
+    def shared_jira_issues(
+        request: Request,
+        connection_id: UUID,
+        project_id: int = Query(ge=1, lt=2**63),
+        limit: int = Query(default=20, ge=1, le=50),
+        cursor: str | None = Query(default=None, max_length=8192),
+    ) -> dict[str, Any]:
+        return _shared_jira_metadata(
+            request,
+            connection_id,
+            operation="issues",
+            project_id=project_id,
+            limit=limit,
+            cursor=cursor,
+        )
+
+    @app.get("/internal/v1/shared/jira/connections/{connection_id}/issue-detail")
+    def shared_jira_issue_detail(
+        request: Request,
+        connection_id: UUID,
+        project_id: int = Query(ge=1, lt=2**63),
+        issue_id: str = Query(min_length=1, max_length=54),
+    ) -> dict[str, Any]:
+        return _shared_jira_metadata(
+            request,
+            connection_id,
+            operation="issue_detail",
+            project_id=project_id,
+            issue_id=issue_id,
+        )
+
+    @app.get("/v1/shared/connections")
+    def list_shared_connections(request: Request, response: Response) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "no-store"
+        return _shared_request(request, "GET", "/v1/connections")  # type: ignore[return-value]
+
+    @app.post("/v1/shared/connections/aws", status_code=201)
+    def create_shared_aws_connection(
+        request: Request, payload: SharedAwsConnectionCreate
+    ) -> dict[str, Any]:
+        selected = payload.coverage_mode == "selected-resource"
+        if selected and not shared_aws_selected_resource_enabled():
+            raise HTTPException(
+                status_code=404, detail="shared selected-resource AWS is not enabled"
+            )
+        return _shared_request(
+            request,
+            "POST",
+            "/internal/v1/connections/aws",
+            payload={
+                "external_account_id": payload.account_id,
+                **payload.model_dump(
+                    exclude={"account_id", "role_name"} if selected else {"account_id"},
+                    exclude_none=True,
+                ),
+            },
+        )  # type: ignore[return-value]
+
+    @app.get("/v1/shared/connections/aws/{connection_id}/cloudformation.yaml")
+    def shared_aws_cloudformation(request: Request, connection_id: UUID) -> PlainTextResponse:
+        template = _shared_request(
+            request,
+            "GET",
+            f"/internal/v1/connections/aws/{connection_id}/cloudformation.yaml",
+            expect_text=True,
+        )
+        return PlainTextResponse(
+            str(template), media_type="application/yaml", headers={"Cache-Control": "no-store"}
+        )
+
+    @app.post("/v1/shared/connections/aws/{connection_id}/validate", status_code=202)
+    def validate_shared_aws_connection(request: Request, connection_id: UUID) -> dict[str, Any]:
+        return _shared_request(
+            request, "POST", f"/internal/v1/connections/aws/{connection_id}/validate"
+        )  # type: ignore[return-value]
+
+    @app.get("/v1/shared/connections/aws/{connection_id}/validation")
+    def shared_aws_validation_status(request: Request, connection_id: UUID) -> dict[str, Any]:
+        return _shared_request(
+            request, "GET", f"/internal/v1/connections/aws/{connection_id}/validation"
+        )  # type: ignore[return-value]
+
+    @app.post("/v1/shared/connections/aws/{connection_id}/probe")
+    def probe_shared_aws_connection(
+        request: Request,
+        connection_id: UUID,
+        payload: SharedAwsReadProbeInput,
+        response: Response,
+    ) -> dict[str, Any]:
+        leased = _shared_request(
+            request,
+            "POST",
+            f"/internal/v1/connections/aws/{connection_id}/credentials",
+            payload={"scopes": ["aws.bedrock_agents"], "region": payload.region},
+        )
+        if not isinstance(leased, dict):
+            raise HTTPException(status_code=502, detail="shared AWS lease failed")
+        try:
+            result = probe_shared_bedrock_agents(leased, payload.region)
+        except Exception as error:  # noqa: BLE001 - never expose AWS errors or temporary keys.
+            raise HTTPException(status_code=502, detail="shared AWS read failed") from error
+        response.headers["Cache-Control"] = "no-store"
+        return result
+
+    @app.post("/v1/shared/connections/aws/{connection_id}/use-in-denali", status_code=201)
+    def use_shared_aws_in_denali(
+        request: Request, connection_id: UUID, payload: SharedAwsUseInput
+    ) -> dict[str, Any]:
+        repo, current_tenant = _context(request)
+        selected = payload.coverage_mode == "selected-resource"
+        if selected and not shared_aws_selected_resource_enabled():
+            raise HTTPException(
+                status_code=404, detail="shared selected-resource AWS is not enabled"
+            )
+        listing = _shared_request(request, "GET", "/v1/connections")
+        if not isinstance(listing, dict) or not isinstance(listing.get("items"), list):
+            raise HTTPException(status_code=502, detail="shared connection list is invalid")
+        shared = next(
+            (
+                item
+                for item in listing["items"]
+                if isinstance(item, dict) and item.get("id") == str(connection_id)
+            ),
+            None,
+        )
+        if shared is None or shared.get("connection_kind") != "shared_aws":
+            raise HTTPException(status_code=404, detail="shared AWS connection not found")
+        if shared.get("availability") != "ready":
+            raise HTTPException(status_code=409, detail="shared AWS connection is not ready")
+        scopes = list(dict.fromkeys(payload.declared_scopes))
+        if len(scopes) != len(payload.declared_scopes) or not set(scopes) <= set(AWS_SCOPES):
+            raise HTTPException(status_code=422, detail="invalid shared AWS scopes")
+        if not set(scopes) <= set(shared.get("validated_scopes") or []):
+            raise HTTPException(status_code=403, detail="shared AWS scopes are not entitled")
+        partition = shared.get("partition")
+        account_id = shared.get("external_account_id")
+        if (
+            partition not in {"aws", "aws-us-gov", "aws-cn"}
+            or not isinstance(account_id, str)
+            or not re.fullmatch(r"[0-9]{12}", account_id)
+        ):
+            raise HTTPException(status_code=502, detail="shared AWS boundary is invalid")
+        if not _valid_aws_region(payload.deployment_region, partition=partition) or any(
+            not _valid_aws_region(region, partition=partition) for region in payload.regions
+        ):
+            raise HTTPException(status_code=422, detail="invalid shared AWS Region boundary")
+        selected_resource = (
+            payload.selected_resource.model_dump() if payload.selected_resource else None
+        )
+        if selected != (shared.get("coverage_mode") == "selected-resource"):
+            raise HTTPException(status_code=409, detail="shared AWS coverage mode differs")
+        reference = {"platform_connection_id": str(connection_id)}
+        configuration = {
+            "account_id": account_id,
+            "partition": partition,
+            "deployment_region": payload.deployment_region,
+            "coverage_mode": payload.coverage_mode,
+            "regions": payload.regions,
+            "role_name": "TransilienceSecurityAuditRole",
+            "stack_scopes": [],
+        }
+        if selected:
+            from denali.connections.aws_selected_resource import connection_selection
+
+            if shared.get("selected_resource") != selected_resource:
+                raise HTTPException(
+                    status_code=409, detail="shared selected-resource boundary differs"
+                )
+            role_arn, role_name = shared.get("role_arn"), shared.get("role_name")
+            if not isinstance(role_arn, str) or not isinstance(role_name, str):
+                raise HTTPException(
+                    status_code=502, detail="shared selected-resource role is invalid"
+                )
+            reference["role_arn"] = role_arn
+            configuration.update(role_name=role_name, selected_resource=selected_resource)
+            try:
+                connection_selection(
+                    {
+                        "id": str(connection_id),
+                        "provider": "aws",
+                        "credential_type": "platform_shared_aws",
+                        "credential_reference": reference,
+                        "configuration": configuration,
+                        "declared_scopes": scopes,
+                        "clerk_organization_id": request.state.denali_auth.organization_id,
+                    }
+                )
+            except ValueError:
+                raise HTTPException(
+                    status_code=502, detail="shared selected-resource role binding is invalid"
+                ) from None
+        existing = repo.get_connection(current_tenant, str(connection_id))
+        if existing is not None:
+            if existing.get("credential_reference", {}).get("type") != "platform_shared_aws":
+                raise HTTPException(status_code=409, detail="connection ID is already in use")
+            if (
+                existing.get("lifecycle_state") != "active"
+                or existing.get("configuration", {}).get("regions") != payload.regions
+                or existing.get("configuration", {}).get("coverage_mode", AWS_COVERAGE_SELECTED)
+                != payload.coverage_mode
+                or existing.get("configuration", {}).get(
+                    "deployment_region", payload.deployment_region
+                )
+                != payload.deployment_region
+                or existing.get("configuration", {}).get("selected_resource") != selected_resource
+                or selected
+                and existing.get("configuration", {}).get("role_name") != configuration["role_name"]
+                or set(existing.get("declared_scopes") or []) != set(scopes)
+            ):
+                raise HTTPException(
+                    status_code=409, detail="existing Denali connection has different settings"
+                )
+            return _with_validation_state(request, current_tenant, existing)
+
+        # The broker independently checks current org, app, scope, and Region. The
+        # short-lived lease is discarded here; workers obtain their own leases.
+        for region in payload.regions or [payload.deployment_region]:
+            leased = _shared_request(
+                request,
+                "POST",
+                f"/internal/v1/connections/aws/{connection_id}/credentials",
+                payload={
+                    "scopes": [scopes[0]],
+                    "region": region,
+                    **({"selected_resource": selected_resource} if selected else {}),
+                },
+            )
+            if not isinstance(leased, dict) or any(
+                not isinstance(leased.get(key), str) or not leased[key]
+                for key in ("access_key_id", "secret_access_key", "session_token")
+            ):
+                raise HTTPException(status_code=502, detail="shared AWS lease failed")
+            if selected and (
+                leased.get("selected_resource") != selected_resource
+                or leased.get("role_arn") != reference["role_arn"]
+            ):
+                raise HTTPException(
+                    status_code=502, detail="shared selected-resource lease binding changed"
+                )
+        if selected:
+            from denali.connections.aws_selected_resource import (
+                parse_selection,
+                selected_coverage_plan,
+            )
+
+            coverage_plan = selected_coverage_plan(parse_selection(selected_resource))
+        else:
+            coverage_plan = aws_connection_coverage_plan(
+                scopes,
+                payload.regions
+                if payload.coverage_mode == AWS_COVERAGE_SELECTED
+                else ["all-enabled"],
+                deployment_region=payload.deployment_region,
+                coverage_mode=payload.coverage_mode,
+            )
+        try:
+            created = repo.create_connection(
+                current_tenant,
+                connection_id=str(connection_id),
+                provider="aws",
+                display_name=f"Shared AWS {account_id} {str(connection_id)[:8]}",
+                credential_type="platform_shared_aws",
+                credential_reference=reference,
+                declared_scopes=scopes,
+                coverage_plan=coverage_plan,
+                configuration=configuration,
+            )
+        except ValueError as error:
+            # A concurrent attach may win the connection-ID insert. Preserve
+            # idempotency only when the winning row has the same boundaries.
+            existing = repo.get_connection(current_tenant, str(connection_id))
+            if (
+                existing is not None
+                and existing.get("credential_reference", {}).get("type") == "platform_shared_aws"
+                and existing.get("lifecycle_state") == "active"
+                and existing.get("configuration", {}).get("regions") == payload.regions
+                and existing.get("configuration", {}).get("coverage_mode", AWS_COVERAGE_SELECTED)
+                == payload.coverage_mode
+                and existing.get("configuration", {}).get(
+                    "deployment_region", payload.deployment_region
+                )
+                == payload.deployment_region
+                and existing.get("configuration", {}).get("selected_resource") == selected_resource
+                and (
+                    not selected
+                    or existing.get("configuration", {}).get("role_name")
+                    == configuration["role_name"]
+                )
+                and set(existing.get("declared_scopes") or []) == set(scopes)
+            ):
+                return _with_validation_state(request, current_tenant, existing)
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        return _with_validation_state(request, current_tenant, created)
+
+    @app.post("/v1/shared/connections/aws/{connection_id}/disable")
+    def disable_shared_aws_connection(request: Request, connection_id: UUID) -> dict[str, Any]:
+        return _shared_request(
+            request, "POST", f"/internal/v1/connections/aws/{connection_id}/disable"
+        )  # type: ignore[return-value]
+
+    def _shared_github_context(request: Request) -> tuple[SharedConnectionsClient, str]:
+        if not shared_github_enabled():
+            raise HTTPException(status_code=404, detail="shared GitHub is not enabled")
+        return _shared_connections_context(request)
+
+    @app.get("/v1/shared/connections/github")
+    def list_shared_github(request: Request, response: Response) -> dict[str, Any]:
+        _shared_github_context(request)
+        listing = _shared_request(request, "GET", "/v1/connections")
+        if not isinstance(listing, dict) or not isinstance(listing.get("items"), list):
+            raise HTTPException(status_code=502, detail="shared GitHub list is invalid")
+        items = []
+        fields = {
+            "id",
+            "provider",
+            "connection_kind",
+            "account_id",
+            "account_login",
+            "installation_id",
+            "repository_selection",
+            "repository_count",
+            "availability",
+            "validated_scopes",
+            "last_validated_at",
+        }
+        for item in listing["items"]:
+            if not isinstance(item, dict) or item.get("connection_kind") != "shared_github":
+                continue
+            try:
+                UUID(item["id"])
+                if (
+                    item.get("provider") != "github"
+                    or type(item.get("account_id")) is not int
+                    or item["account_id"] <= 0
+                    or type(item.get("installation_id")) is not int
+                    or item["installation_id"] <= 0
+                    or not isinstance(item.get("account_login"), str)
+                    or not valid_github_login(item["account_login"])
+                    or type(item.get("repository_count")) is not int
+                    or not 1 <= item["repository_count"] <= 500
+                    or item.get("repository_selection") not in {"all", "selected"}
+                    or item.get("availability") not in {"ready", "disabled", "needs_scope_grant"}
+                    or not isinstance(item.get("validated_scopes"), list)
+                    or any(
+                        not isinstance(scope, str) or scope not in GITHUB_SCOPES
+                        for scope in item["validated_scopes"]
+                    )
+                ):
+                    raise ValueError("invalid boundary")
+            except (KeyError, TypeError, ValueError, AttributeError) as error:
+                raise HTTPException(
+                    status_code=502, detail="shared GitHub boundary is invalid"
+                ) from error
+            items.append({key: item[key] for key in fields if key in item})
+        response.headers["Cache-Control"] = "no-store"
+        return {"items": items}
+
+    def _shared_github_selection(
+        request: Request, connection_id: UUID
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        shared = next(
+            (
+                item
+                for item in list_shared_github(request, Response())["items"]
+                if item["id"] == str(connection_id)
+            ),
+            None,
+        )
+        if shared is None:
+            raise HTTPException(status_code=404, detail="shared GitHub connection not found")
+        if shared["availability"] != "ready":
+            raise HTTPException(status_code=409, detail="shared GitHub connection is not ready")
+        payload = _shared_request(
+            request, "GET", f"/internal/v1/connections/github/{connection_id}/repositories"
+        )
+        try:
+            repositories = normalize_shared_repositories(
+                payload, expected_count=shared["repository_count"]
+            )
+            if any(
+                repo["owner_id"] != shared["account_id"]
+                or repo["owner_login"].lower() != shared["account_login"].lower()
+                for repo in repositories
+            ):
+                raise ValueError("invalid owner")
+        except (RuntimeError, ValueError) as error:
+            raise HTTPException(
+                status_code=502, detail="shared GitHub repository boundary is invalid"
+            ) from error
+        return shared, repositories
+
+    @app.get("/v1/shared/connections/github/{connection_id}/repositories")
+    def shared_github_repositories(
+        request: Request, response: Response, connection_id: UUID
+    ) -> dict[str, Any]:
+        _shared_github_context(request)
+        _, repositories = _shared_github_selection(request, connection_id)
+        response.headers["Cache-Control"] = "no-store"
+        return {"items": repositories}
+
+    @app.post("/v1/shared/connections/github/setup", status_code=201)
+    def start_shared_github_setup(
+        request: Request, response: Response, payload: SharedGitHubSetupInput | None = None
+    ) -> dict[str, str]:
+        platform, _ = _shared_github_context(request)
+        repo, tenant = _context(request)
+        payload = payload or SharedGitHubSetupInput()
+        platform_connection_id = payload.platform_connection_id
+        if payload.connection_id is not None:
+            source = repo.get_connection(tenant, str(payload.connection_id))
+            if (
+                source is None
+                or source.get("provider") != "github"
+                or source.get("credential_reference", {}).get("type") != "platform_shared_github"
+            ):
+                raise HTTPException(status_code=404, detail="shared GitHub connection not found")
+            try:
+                saved_platform_id = UUID(source["credential_reference"]["platform_connection_id"])
+            except (KeyError, TypeError, ValueError, AttributeError):
+                raise HTTPException(
+                    status_code=409, detail="shared GitHub reference is invalid"
+                ) from None
+            if platform_connection_id is not None and platform_connection_id != saved_platform_id:
+                raise HTTPException(
+                    status_code=409, detail="shared GitHub reference does not match"
+                )
+            platform_connection_id = saved_platform_id
+        return_state, digest = new_return_state()
+        try:
+            workflow = repo.begin_connection_onboarding(
+                tenant,
+                request_id=str(payload.request_id),
+                return_state_sha256=digest,
+                connection_id=str(payload.connection_id) if payload.connection_id else None,
+                platform_connection_id=str(platform_connection_id)
+                if platform_connection_id
+                else None,
+            )
+        except ValueError:
+            raise HTTPException(
+                status_code=409, detail="onboarding request has different settings"
+            ) from None
+        try:
+            result = _shared_request(
+                request,
+                "POST",
+                "/internal/v1/connections/github/setup",
+                payload={
+                    "return_state": return_state,
+                    **(
+                        {"existing_connection_id": str(platform_connection_id)}
+                        if platform_connection_id
+                        else {}
+                    ),
+                },
+            )
+            install_url = safe_install_url(
+                result.get("authorize_url" if platform_connection_id else "install_url")
+                if isinstance(result, dict)
+                else None,
+                existing_installation=platform_connection_id is not None,
+                broker_origin=platform.origin if platform_connection_id else None,
+            )
+        except (ValueError, HTTPException) as error:
+            repo.fail_connection_onboarding(tenant, str(workflow["id"]), return_state_sha256=digest)
+            raise HTTPException(
+                status_code=502, detail="shared GitHub setup is unavailable"
+            ) from error
+        response.headers["Cache-Control"] = "no-store"
+        return {"install_url": install_url, "workflow_id": str(workflow["id"])}
+
+    @app.post("/v1/shared/connections/github/{connection_id}/use-in-denali", status_code=201)
+    def use_shared_github_in_denali(
+        request: Request, connection_id: UUID, payload: SharedGitHubUseInput
+    ) -> dict[str, Any]:
+        client, org = _shared_github_context(request)
+        repo, tenant = _context(request)
+        shared, repositories = _shared_github_selection(request, connection_id)
+        scopes = payload.declared_scopes
+        if not set(scopes) <= set(shared["validated_scopes"]):
+            raise HTTPException(status_code=403, detail="shared GitHub scopes are not entitled")
+        local_connection_id = str(connection_id)
+        coverage_mode = "exact-installation-repositories"
+        if payload.repository_ids is not None:
+            selected_ids = set(payload.repository_ids)
+            if not selected_ids <= {item["id"] for item in repositories}:
+                raise HTTPException(
+                    status_code=409, detail="selected GitHub repositories are unavailable"
+                )
+            repositories = [item for item in repositories if item["id"] in selected_ids]
+            coverage_mode = "exact-selected-repositories"
+            local_connection_id = shared_github_binding_id(
+                org, str(connection_id), payload.repository_ids, scopes
+            )
+        configuration = {
+            "coverage_mode": coverage_mode,
+            "account_id": shared["account_id"],
+            "account_login": shared["account_login"],
+            "installation_repository_selection": shared["repository_selection"],
+            "repositories": repositories,
+            "onboarding": {"method": "platform_shared_github"},
+        }
+        reference = {
+            "platform_connection_id": str(connection_id),
+            "installation_id": shared["installation_id"],
+        }
+
+        def matches(row: dict[str, Any]) -> bool:
+            return (
+                row.get("lifecycle_state") == "active"
+                and row.get("credential_reference", {}).get("type") == "platform_shared_github"
+                and all(
+                    row["credential_reference"].get(key) == value
+                    for key, value in reference.items()
+                )
+                and set(row.get("declared_scopes") or []) == set(scopes)
+                and same_github_authorization_boundary(
+                    row.get("configuration") or {}, configuration
+                )
+            )
+
+        existing = repo.get_connection(tenant, local_connection_id)
+        if existing is not None:
+            if not matches(existing):
+                raise HTTPException(status_code=409, detail="existing Denali connection differs")
+            return _with_validation_state(request, tenant, existing)
+        target = {
+            "id": local_connection_id,
+            "provider": "github",
+            "lifecycle_state": "active",
+            "credential_type": "platform_shared_github",
+            "credential_reference": reference,
+            "declared_scopes": scopes,
+            "configuration": configuration,
+            "clerk_organization_id": org,
+        }
+        try:
+            # Verify the live installation and exact repository-bound token. No
+            # App private key or token is persisted or sent to the browser.
+            SharedGitHubAppClient(client, target).get_installation(shared["installation_id"])
+        except Exception as error:
+            raise HTTPException(
+                status_code=502, detail="shared GitHub live verification failed"
+            ) from error
+        try:
+            created = repo.create_connection(
+                tenant,
+                connection_id=local_connection_id,
+                provider="github",
+                display_name=f"Shared GitHub {shared['account_login']} {local_connection_id[:8]}",
+                credential_type="platform_shared_github",
+                credential_reference=reference,
+                declared_scopes=scopes,
+                coverage_plan=[
+                    {**plane, "coverage_mode": coverage_mode}
+                    for plane in github_coverage_plan(scopes, repositories)
+                ],
+                configuration=configuration,
+            )
+        except ValueError as error:
+            existing = repo.get_connection(tenant, local_connection_id)
+            if existing is None or not matches(existing):
+                raise HTTPException(
+                    status_code=409, detail="shared GitHub attachment conflicted"
+                ) from error
+            created = existing
+        return _with_validation_state(request, tenant, created)
+
+    @app.post("/v1/shared/connections/github/{connection_id}/disable")
+    def disable_shared_github_connection(request: Request, connection_id: UUID) -> dict[str, str]:
+        _shared_github_context(request)
+        result = _shared_request(
+            request, "POST", f"/internal/v1/connections/github/{connection_id}/disable"
+        )
+        if not isinstance(result, dict) or result.get("status") != "disabled":
+            raise HTTPException(status_code=502, detail="shared GitHub disable failed")
+        return {"status": "disabled"}
+
+    def _shared_gcp_context(request: Request) -> None:
+        if not shared_gcp_enabled():
+            raise HTTPException(status_code=404, detail="shared Google Cloud is not enabled")
+        _shared_connections_context(request)
+
+    def _gcp_projection(result: Any, fields: set[str]) -> dict[str, Any]:
+        if not isinstance(result, dict):
+            raise HTTPException(status_code=502, detail="shared Google Cloud response is invalid")
+        # Browser adapters expose status/reference metadata, never credential internals.
+        return {key: value for key, value in result.items() if key in fields}
+
+    @app.get("/v1/shared/connections/gcp")
+    def list_shared_gcp(request: Request, response: Response) -> dict[str, Any]:
+        _shared_gcp_context(request)
+        listing = _shared_request(request, "GET", "/v1/connections")
+        if not isinstance(listing, dict) or not isinstance(listing.get("items"), list):
+            raise HTTPException(status_code=502, detail="shared Google Cloud list is invalid")
+        response.headers["Cache-Control"] = "no-store"
+        fields = {
+            "id",
+            "provider",
+            "connection_kind",
+            "display_name",
+            "projects",
+            "setup_state",
+            "health_state",
+            "availability",
+            "validated_scopes",
+            "last_validated_at",
+        }
+        items = []
+        for item in listing["items"]:
+            if (
+                not isinstance(item, dict)
+                or item.get("connection_kind") != "shared_gcp"
+                or item.get("provider") != "gcp"
+            ):
+                continue
+            projected = _gcp_projection(item, fields)
+            try:
+                projected["projects"] = [
+                    {"id": project["id"], "number": project["number"]}
+                    for project in selected_projects(item.get("projects"))
+                ]
+            except ValueError as error:
+                raise HTTPException(
+                    status_code=502, detail="shared Google Cloud boundary is invalid"
+                ) from error
+            items.append(projected)
+        return {"items": items}
+
+    @app.post("/v1/shared/connections/gcp", status_code=202)
+    def create_shared_gcp(request: Request, payload: SharedGcpCreate) -> dict[str, Any]:
+        _shared_gcp_context(request)
+        result = _shared_request(
+            request,
+            "POST",
+            "/internal/v1/connections/gcp",
+            payload=payload.model_dump(mode="json"),
+        )
+        return _gcp_projection(result, {"id", "job_id", "state"})
+
+    @app.get("/v1/shared/connections/gcp/{connection_id}/validation")
+    def shared_gcp_status(
+        request: Request, response: Response, connection_id: UUID
+    ) -> dict[str, Any]:
+        _shared_gcp_context(request)
+        response.headers["Cache-Control"] = "no-store"
+        result = _shared_request(
+            request, "GET", f"/internal/v1/connections/gcp/{connection_id}/validation"
+        )
+        return _gcp_projection(
+            result,
+            {
+                "setup_state",
+                "health_state",
+                "credential_state",
+                "last_validated_at",
+                "job_id",
+                "job_kind",
+                "job_state",
+                "error_code",
+                "retry_available",
+            },
+        )
+
+    @app.get("/v1/shared/connections/gcp/{connection_id}/setup.sh")
+    def shared_gcp_script(request: Request, connection_id: UUID) -> PlainTextResponse:
+        _shared_gcp_context(request)
+        script = _shared_request(
+            request,
+            "GET",
+            f"/internal/v1/connections/gcp/{connection_id}/setup.sh",
+            expect_text=True,
+        )
+        if not isinstance(script, str) or len(script) > 128_000:
+            raise HTTPException(status_code=502, detail="shared Google Cloud script is invalid")
+        return PlainTextResponse(script, headers={"Cache-Control": "no-store"})
+
+    @app.post("/v1/shared/connections/gcp/{connection_id}/validate", status_code=202)
+    def validate_shared_gcp(request: Request, connection_id: UUID) -> dict[str, Any]:
+        _shared_gcp_context(request)
+        result = _shared_request(
+            request, "POST", f"/internal/v1/connections/gcp/{connection_id}/validate"
+        )
+        return _gcp_projection(result, {"id", "job_id", "state"})
+
+    @app.post("/v1/shared/connections/gcp/{connection_id}/use-in-denali", status_code=201)
+    def use_shared_gcp(
+        request: Request, connection_id: UUID, payload: SharedGcpUseInput
+    ) -> dict[str, Any]:
+        _shared_gcp_context(request)
+        repo, tenant_id = _context(request)
+        shared = next(
+            (
+                item
+                for item in list_shared_gcp(request, Response())["items"]
+                if item.get("id") == str(connection_id)
+            ),
+            None,
+        )
+        if shared is None:
+            raise HTTPException(status_code=404, detail="shared Google Cloud connection not found")
+        if shared.get("availability") != "ready":
+            raise HTTPException(
+                status_code=409, detail="shared Google Cloud connection is not ready"
+            )
+        if not set(payload.declared_scopes) <= set(shared.get("validated_scopes") or []):
+            raise HTTPException(
+                status_code=403, detail="shared Google Cloud scopes are not entitled"
+            )
+        try:
+            projects = selected_projects(shared.get("projects"))
+        except ValueError as error:
+            raise HTTPException(
+                status_code=502, detail="shared Google Cloud boundary is invalid"
+            ) from error
+        reference = {"platform_connection_id": str(connection_id)}
+        configuration = {"coverage_mode": "selected-projects", "projects": projects}
+        existing = repo.get_connection(tenant_id, str(connection_id))
+
+        def matches(row: dict[str, Any] | None) -> bool:
+            return bool(
+                row
+                and row.get("provider") == "gcp"
+                and row.get("credential_reference", {}).get("type") == "platform_shared_gcp"
+                and row.get("lifecycle_state") == "active"
+                and row.get("configuration") == configuration
+                and set(row.get("declared_scopes") or []) == set(payload.declared_scopes)
+            )
+
+        if existing is not None:
+            if not matches(existing):
+                raise HTTPException(
+                    status_code=409, detail="connection ID or settings are already in use"
+                )
+            return _with_validation_state(request, tenant_id, existing)
+        try:
+            row = repo.create_connection(
+                tenant_id,
+                connection_id=str(connection_id),
+                provider="gcp",
+                display_name=f"Shared GCP {str(connection_id)[:8]}",
+                credential_type="platform_shared_gcp",
+                credential_reference=reference,
+                declared_scopes=payload.declared_scopes,
+                coverage_plan=gcp_coverage_plan(payload.declared_scopes, projects),
+                configuration=configuration,
+            )
+        except ValueError as error:
+            row = repo.get_connection(tenant_id, str(connection_id))
+            if not matches(row):
+                raise HTTPException(
+                    status_code=409, detail="connection settings conflict"
+                ) from error
+        return _with_validation_state(request, tenant_id, row)
+
+    @app.post("/v1/shared/connections/gcp/{connection_id}/disable")
+    def disable_shared_gcp(request: Request, connection_id: UUID) -> dict[str, Any]:
+        _shared_gcp_context(request)
+        result = _shared_request(
+            request, "POST", f"/internal/v1/connections/gcp/{connection_id}/disable"
+        )
+        return _gcp_projection(result, {"status"})
+
+    @app.delete("/v1/shared/connections/gcp/{connection_id}")
+    def delete_shared_gcp(
+        request: Request, connection_id: UUID, payload: SharedGcpDelete
+    ) -> dict[str, Any]:
+        _shared_gcp_context(request)
+        shared = next(
+            (
+                row
+                for row in list_shared_gcp(request, Response())["items"]
+                if row.get("id") == str(connection_id)
+            ),
+            None,
+        )
+        if shared is None:
+            raise HTTPException(status_code=404, detail="shared Google Cloud connection not found")
+        if shared.get("availability") != "disabled":
+            raise HTTPException(status_code=409, detail="disable the shared connection first")
+        if payload.confirmation_name != shared.get("display_name"):
+            raise HTTPException(
+                status_code=409, detail="shared connection name confirmation failed"
+            )
+        result = _shared_request(request, "DELETE", f"/internal/v1/connections/gcp/{connection_id}")
+        return _gcp_projection(result, {"status"})
+
+    def _workspace_request(
+        request: Request, method: str, suffix: str, payload: dict[str, Any] | None = None
+    ) -> Any:
+        if not shared_google_workspace_enabled():
+            raise HTTPException(status_code=404, detail="shared Workspace is not enabled")
+        client, org = _shared_connections_context(request)
+        try:
+            return client.request(
+                method,
+                f"{WORKSPACE_BROKER_ROOT}{suffix}",
+                clerk_org_id=org,
+                payload=payload,
+                max_response_bytes=128_000,
+            )
+        except SharedConnectionsError as error:
+            raise HTTPException(
+                status_code=error.status_code, detail="shared Workspace request failed"
+            ) from error
+
+    def _workspace_safe(request: Request, value: Any, *, connection: bool = True) -> dict[str, Any]:
+        _, org = _shared_connections_context(request)
+        try:
+            return workspace_projection(value, org=org, connection=connection)
+        except (KeyError, ValueError, TypeError) as error:
+            raise HTTPException(
+                status_code=502, detail="shared Workspace response is invalid"
+            ) from error
+
+    def _workspace_actor(request: Request) -> str:
+        if not shared_google_workspace_enabled():
+            raise HTTPException(status_code=404, detail="shared Workspace is not enabled")
+        _shared_connections_context(request)
+        return request.state.denali_auth.user_id
+
+    @app.get("/v1/shared/connections/google-workspace/config")
+    def shared_workspace_config(request: Request, response: Response) -> dict[str, Any]:
+        result = _workspace_request(request, "GET", "/config")
+        response.headers["Cache-Control"] = "no-store"
+        if (
+            not isinstance(result, dict)
+            or not isinstance(result.get("items"), list)
+            or len(result["items"]) > 100
+        ):
+            raise HTTPException(status_code=502, detail="shared Workspace config is invalid")
+        from denali.connections.google_workspace import GOOGLE_WORKSPACE_AUDIT_SCOPE
+
+        if (
+            type(result.get("enabled")) is not bool
+            or not full_bundle(result.get("declared_scopes"))
+            or result.get("authorization_scope") != GOOGLE_WORKSPACE_AUDIT_SCOPE
+            or result.get("setup_method") != "domain_wide_delegation"
+        ):
+            raise HTTPException(status_code=502, detail="shared Workspace config is invalid")
+        return {
+            "enabled": result["enabled"],
+            "items": [_workspace_safe(request, item, connection=False) for item in result["items"]],
+            "declared_scopes": list(GOOGLE_WORKSPACE_SCOPES),
+            "authorization_scope": GOOGLE_WORKSPACE_AUDIT_SCOPE,
+            "setup_method": "domain_wide_delegation",
+        }
+
+    @app.get("/v1/shared/connections/google-workspace/inventory")
+    def shared_workspace_inventory(request: Request, response: Response) -> dict[str, Any]:
+        result = _workspace_request(request, "GET", "")
+        response.headers["Cache-Control"] = "no-store"
+        if (
+            not isinstance(result, dict)
+            or not isinstance(result.get("items"), list)
+            or len(result["items"]) > 100
+        ):
+            raise HTTPException(status_code=502, detail="shared Workspace inventory is invalid")
+        return {"items": [_workspace_safe(request, item) for item in result["items"]]}
+
+    @app.post("/v1/shared/connections/google-workspace/setup", status_code=201)
+    def shared_workspace_setup(request: Request, payload: SharedWorkspaceSetup) -> dict[str, Any]:
+        result = _workspace_request(
+            request,
+            "POST",
+            "/setup",
+            {
+                **payload.model_dump(mode="json"),
+                "initiating_user_id": _workspace_actor(request),
+            },
+        )
+        return _workspace_safe(request, result)
+
+    @app.get("/v1/shared/connections/google-workspace/{connection_id}/status")
+    def shared_workspace_status(
+        request: Request, response: Response, connection_id: UUID
+    ) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "no-store"
+        result = _workspace_safe(
+            request, _workspace_request(request, "GET", f"/{connection_id}/status")
+        )
+        if result.get("id") != str(connection_id):
+            raise HTTPException(status_code=502, detail="shared Workspace identity is invalid")
+        return result
+
+    @app.post("/v1/shared/connections/google-workspace/{connection_id}/validate")
+    def shared_workspace_validate(request: Request, connection_id: UUID) -> dict[str, Any]:
+        return _workspace_safe(
+            request,
+            _workspace_request(
+                request,
+                "POST",
+                f"/{connection_id}/validate",
+                {
+                    "initiating_user_id": _workspace_actor(request),
+                },
+            ),
+        )
+
+    @app.post(
+        "/v1/shared/connections/google-workspace/{connection_id}/use-in-denali", status_code=201
+    )
+    def use_shared_workspace(
+        request: Request, connection_id: UUID, payload: SharedWorkspaceAttach
+    ) -> dict[str, Any]:
+        repo, tenant = _context(request)
+        client, org = _shared_connections_context(request)
+        shared = shared_workspace_status(request, Response(), connection_id)
+        try:
+            require_ready(shared)
+        except ValueError as error:
+            raise HTTPException(
+                status_code=409, detail="validate both Workspace planes before attachment"
+            ) from error
+        configuration = {
+            "domain": shared["domain"],
+            "customer_id": shared["customer_id"],
+            "admin_email": shared["admin_email"],
+            "coverage_mode": "domain-wide-delegation",
+            "platform_binding": {key: shared[key] for key in WORKSPACE_PIN_FIELDS},
+            "onboarding": {
+                "method": "platform_shared_google_workspace",
+                "status": "completed",
+                "completed_at": shared["last_validated_at"],
+            },
+        }
+        target = {
+            "id": str(connection_id),
+            "provider": "google_workspace",
+            "clerk_organization_id": org,
+            "lifecycle_state": "active",
+            "credential_type": SHARED_WORKSPACE_CREDENTIAL_TYPE,
+            "credential_reference": {"platform_connection_id": str(connection_id)},
+            "declared_scopes": list(GOOGLE_WORKSPACE_SCOPES),
+            "configuration": configuration,
+            "coverage_plan": google_workspace_coverage_plan(
+                list(GOOGLE_WORKSPACE_SCOPES),
+                domain=shared["domain"],
+                admin_email=shared["admin_email"],
+            ),
+        }
+        try:
+            proof = WorkspaceValidatorRouter(None, client).validate(target)
+        except Exception as error:
+            raise HTTPException(
+                status_code=502, detail="shared Workspace access is unavailable"
+            ) from error
+        if proof["health_state"] != "healthy" or proof["credential_state"] != "passed":
+            raise HTTPException(
+                status_code=409, detail="shared Workspace live access did not validate"
+            )
+        existing = repo.get_connection(tenant, str(connection_id))
+
+        def matches(row: dict[str, Any] | None) -> bool:
+            return bool(
+                row
+                and row.get("provider") == "google_workspace"
+                and row.get("credential_reference", {}).get("type")
+                == SHARED_WORKSPACE_CREDENTIAL_TYPE
+                and row.get("credential_reference", {}).get("platform_connection_id")
+                == str(connection_id)
+                and row.get("lifecycle_state") == "active"
+                and row.get("configuration", {}).get("platform_binding")
+                == configuration["platform_binding"]
+                and all(
+                    row.get("configuration", {}).get(key) == configuration[key]
+                    for key in ("domain", "customer_id", "admin_email", "coverage_mode")
+                )
+                and row.get("coverage_plan") == target["coverage_plan"]
+                and full_bundle(row.get("declared_scopes"))
+            )
+
+        if existing is not None:
+            if not matches(existing):
+                raise HTTPException(
+                    status_code=409, detail="connection identity or settings are already in use"
+                )
+            return _with_validation_state(request, tenant, existing)
+        try:
+            row = repo.create_connection(
+                tenant,
+                connection_id=str(connection_id),
+                provider="google_workspace",
+                display_name=f"Shared Workspace {str(connection_id)[:8]}",
+                credential_type=SHARED_WORKSPACE_CREDENTIAL_TYPE,
+                credential_reference=target["credential_reference"],
+                declared_scopes=target["declared_scopes"],
+                coverage_plan=target["coverage_plan"],
+                configuration=configuration,
+            )
+        except ValueError as error:
+            row = repo.get_connection(tenant, str(connection_id))
+            if not matches(row):
+                raise HTTPException(
+                    status_code=409, detail="shared Workspace attachment conflicts"
+                ) from error
+        return _with_validation_state(request, tenant, row)
+
+    def _shared_microsoft_context(request: Request, provider: str) -> None:
+        if not shared_microsoft_enabled(provider):
+            raise HTTPException(status_code=404, detail="shared Microsoft provider is not enabled")
+        _shared_connections_context(request)
+
+    def _microsoft_projection(result: Any, fields: set[str]) -> dict[str, Any]:
+        if not isinstance(result, dict):
+            raise HTTPException(status_code=502, detail="shared Microsoft response is invalid")
+        return {key: value for key, value in result.items() if key in fields}
+
+    def _microsoft_scopes(provider: str, scopes: list[str]) -> None:
+        valid = (
+            set(scopes) <= set(SHARED_AZURE_SCOPES)
+            if provider == "azure"
+            else set(scopes) == set(ENTRA_SCOPES)
+        )
+        if not valid:
+            raise HTTPException(status_code=422, detail="shared Microsoft scopes are invalid")
+
+    # Register concrete provider paths before the generic Microsoft routes.
+    # FastAPI does not retry routing after a Literal path validation failure.
+    register_shared_azure_repos_routes(
+        app,
+        context=_context,
+        shared_context=_shared_connections_context,
+        shared_request=_shared_request,
+        present=_with_validation_state,
+    )
+
+    @app.get("/v1/shared/connections/{provider}/config")
+    def shared_microsoft_config(
+        request: Request, response: Response, provider: Literal["azure", "entra"]
+    ) -> dict[str, Any]:
+        _shared_microsoft_context(request, provider)
+        response.headers["Cache-Control"] = "no-store"
+        result = _shared_request(request, "GET", f"/internal/v1/connections/{provider}/config")
+        return _microsoft_projection(
+            result,
+            {
+                "provider",
+                "application_client_id",
+                "client_id",
+                "scopes",
+                "consent_permissions",
+                "consent_bundle",
+                "access_mode",
+                "admission_required",
+                "enabled",
+            },
+        )
+
+    @app.get("/v1/shared/connections/{provider}")
+    def list_shared_microsoft(
+        request: Request, response: Response, provider: Literal["azure", "entra"]
+    ) -> dict[str, Any]:
+        _shared_microsoft_context(request, provider)
+        listing = _shared_request(request, "GET", "/v1/connections")
+        if not isinstance(listing, dict) or not isinstance(listing.get("items"), list):
+            raise HTTPException(status_code=502, detail="shared Microsoft list is invalid")
+        response.headers["Cache-Control"] = "no-store"
+        items = []
+        for item in listing["items"]:
+            if (
+                not isinstance(item, dict)
+                or item.get("connection_kind") != f"shared_{provider}"
+                or item.get("provider") != provider
+            ):
+                continue
+            projected = _microsoft_projection(
+                item,
+                {
+                    "id",
+                    "provider",
+                    "connection_kind",
+                    "display_name",
+                    "tenant_id",
+                    "application_client_id",
+                    "subscriptions",
+                    "setup_state",
+                    "health_state",
+                    "availability",
+                    "validated_scopes",
+                    "last_validated_at",
+                },
+            )
+            try:
+                projected["id"] = str(UUID(str(item["id"])))
+                projected["tenant_id"] = str(UUID(str(item["tenant_id"])))
+                if provider == "azure":
+                    projected["subscriptions"] = selected_subscriptions(item.get("subscriptions"))
+            except (KeyError, TypeError, ValueError) as error:
+                raise HTTPException(
+                    status_code=502, detail="shared Microsoft boundary is invalid"
+                ) from error
+            items.append(projected)
+        return {"items": items}
+
+    @app.post("/v1/shared/connections/{provider}", status_code=201)
+    def create_shared_microsoft(
+        request: Request, provider: Literal["azure", "entra"], payload: SharedMicrosoftCreate
+    ) -> dict[str, Any]:
+        _shared_microsoft_context(request, provider)
+        _microsoft_scopes(provider, payload.declared_scopes)
+        if (provider == "azure") != (payload.subscriptions is not None):
+            raise HTTPException(
+                status_code=422, detail="shared Microsoft subscription selection is invalid"
+            )
+        result = _shared_request(
+            request,
+            "POST",
+            f"/internal/v1/connections/{provider}",
+            payload=payload.model_dump(mode="json", exclude_none=True),
+        )
+        return _microsoft_projection(
+            result, {"id", "state", "setup_state", "application_client_id"}
+        )
+
+    @app.get("/v1/shared/connections/{provider}/{connection_id}/validation")
+    def shared_microsoft_status(
+        request: Request,
+        response: Response,
+        provider: Literal["azure", "entra"],
+        connection_id: UUID,
+    ) -> dict[str, Any]:
+        _shared_microsoft_context(request, provider)
+        response.headers["Cache-Control"] = "no-store"
+        result = _shared_request(
+            request, "GET", f"/internal/v1/connections/{provider}/{connection_id}/validation"
+        )
+        return _microsoft_projection(
+            result,
+            {
+                "setup_state",
+                "health_state",
+                "credential_state",
+                "last_validated_at",
+                "job_id",
+                "job_kind",
+                "job_state",
+                "state",
+                "error_code",
+                "retry_available",
+                "validated_scopes",
+            },
+        )
+
+    @app.get("/v1/shared/connections/{provider}/{connection_id}/setup")
+    @app.post("/v1/shared/connections/{provider}/{connection_id}/setup")
+    def shared_microsoft_setup(
+        request: Request,
+        response: Response,
+        provider: Literal["azure", "entra"],
+        connection_id: UUID,
+    ) -> dict[str, Any]:
+        _shared_microsoft_context(request, provider)
+        # GET also issues/rotates one-time state upstream, so it is an admin handoff.
+        if not request.state.denali_auth.can_write:
+            raise HTTPException(status_code=403, detail="organization admin role is required")
+        response.headers["Cache-Control"] = "no-store"
+        result = _shared_request(
+            request,
+            request.method,
+            f"/internal/v1/connections/{provider}/{connection_id}/setup",
+            payload={} if request.method == "POST" else None,
+        )
+        return _microsoft_projection(
+            result,
+            {
+                "consent_url",
+                *({"callback_url"} if provider == "azure" else set()),
+                "expires_at",
+                "expires_in",
+                "consent_permissions",
+                "setup_state",
+                "application_client_id",
+                "tenant_id",
+                "subscriptions",
+                "reader_role_definition_id",
+            },
+        )
+
+    @app.get("/v1/shared/connections/azure/{connection_id}/setup.sh")
+    def shared_azure_script(request: Request, connection_id: UUID) -> PlainTextResponse:
+        _shared_microsoft_context(request, "azure")
+        script = _shared_request(
+            request,
+            "GET",
+            f"/internal/v1/connections/azure/{connection_id}/setup.sh",
+            expect_text=True,
+        )
+        if not isinstance(script, str) or len(script) > 128_000:
+            raise HTTPException(status_code=502, detail="shared Azure script is invalid")
+        return PlainTextResponse(script, headers={"Cache-Control": "no-store"})
+
+    @app.post("/v1/shared/connections/{provider}/{connection_id}/validate", status_code=202)
+    def validate_shared_microsoft(
+        request: Request, provider: Literal["azure", "entra"], connection_id: UUID
+    ) -> dict[str, Any]:
+        _shared_microsoft_context(request, provider)
+        result = _shared_request(
+            request, "POST", f"/internal/v1/connections/{provider}/{connection_id}/validate"
+        )
+        return _microsoft_projection(
+            result, {"id", "job_id", "state", "health_state", "setup_state"}
+        )
+
+    @app.post("/v1/shared/connections/{provider}/{connection_id}/use-in-denali", status_code=201)
+    def use_shared_microsoft(
+        request: Request,
+        provider: Literal["azure", "entra"],
+        connection_id: UUID,
+        payload: SharedMicrosoftUseInput,
+    ) -> dict[str, Any]:
+        _shared_microsoft_context(request, provider)
+        _microsoft_scopes(provider, payload.declared_scopes)
+        repo, tenant_id = _context(request)
+        shared = next(
+            (
+                item
+                for item in list_shared_microsoft(request, Response(), provider)["items"]
+                if item["id"] == str(connection_id)
+            ),
+            None,
+        )
+        if shared is None:
+            raise HTTPException(status_code=404, detail="shared Microsoft connection not found")
+        if shared.get("availability") != "ready" or shared.get("health_state") != "healthy":
+            raise HTTPException(status_code=409, detail="shared Microsoft connection is not ready")
+        if not set(payload.declared_scopes) <= set(shared.get("validated_scopes") or []):
+            raise HTTPException(status_code=403, detail="shared Microsoft scopes are not entitled")
+        configuration = {
+            "tenant_id": shared["tenant_id"],
+            "coverage_mode": "selected-subscriptions"
+            if provider == "azure"
+            else "tenant-wide-admin-consent",
+        }
+        if provider == "azure":
+            configuration.update(cloud=AZURE_CLOUD_PUBLIC, subscriptions=shared["subscriptions"])
+            coverage = azure_coverage_plan(payload.declared_scopes, shared["subscriptions"])
+        else:
+            coverage = entra_coverage_plan(payload.declared_scopes, shared["tenant_id"])
+        reference = {"platform_connection_id": str(connection_id)}
+
+        def matches(row: dict[str, Any] | None) -> bool:
+            return bool(
+                row
+                and row.get("provider") == provider
+                and row.get("credential_reference", {}).get("type") == f"platform_shared_{provider}"
+                and row.get("lifecycle_state") == "active"
+                and row.get("configuration") == configuration
+                and set(row.get("declared_scopes") or []) == set(payload.declared_scopes)
+            )
+
+        existing = repo.get_connection(tenant_id, str(connection_id))
+        if existing is not None:
+            if not matches(existing):
+                raise HTTPException(
+                    status_code=409, detail="connection ID or settings are already in use"
+                )
+            return _with_validation_state(request, tenant_id, existing)
+        try:
+            row = repo.create_connection(
+                tenant_id,
+                connection_id=str(connection_id),
+                provider=provider,
+                display_name=shared.get("display_name")
+                or f"Shared {provider} {str(connection_id)[:8]}",
+                credential_type=f"platform_shared_{provider}",
+                credential_reference=reference,
+                declared_scopes=payload.declared_scopes,
+                coverage_plan=coverage,
+                configuration=configuration,
+            )
+        except ValueError as error:
+            row = repo.get_connection(tenant_id, str(connection_id))
+            if not matches(row):
+                raise HTTPException(
+                    status_code=409, detail="connection settings conflict"
+                ) from error
+        return _with_validation_state(request, tenant_id, row)
+
+    @app.post("/v1/shared/connections/{provider}/{connection_id}/disable")
+    def disable_shared_microsoft(
+        request: Request, provider: Literal["azure", "entra"], connection_id: UUID
+    ) -> dict[str, Any]:
+        _shared_microsoft_context(request, provider)
+        result = _shared_request(
+            request, "POST", f"/internal/v1/connections/{provider}/{connection_id}/disable"
+        )
+        return _microsoft_projection(result, {"status"})
+
+    @app.delete("/v1/shared/connections/{provider}/{connection_id}")
+    def delete_shared_microsoft(
+        request: Request,
+        provider: Literal["azure", "entra"],
+        connection_id: UUID,
+        payload: SharedGcpDelete,
+    ) -> dict[str, Any]:
+        _shared_microsoft_context(request, provider)
+        # A revoked cloud-target admission deliberately hides data/list access.
+        # Cleanup still delegates to Platform's exact app/org/creator boundary,
+        # which atomically requires disabled lifecycle and matching typed name.
+        # Do not preflight through an admission-gated list and strand revocation.
+        result = _shared_request(
+            request,
+            "POST",
+            f"/internal/v1/connections/{provider}/{connection_id}/delete",
+            payload=payload.model_dump(),
+        )
+        return _microsoft_projection(result, {"status"})
 
     @app.post("/v1/connections", status_code=201)
     def create_connection(request: Request, connection: ConnectionCreate) -> dict[str, Any]:
         repo, current_tenant = _context(request)
+        connection_id = str(getattr(request.state, "gateway_connection_id", None) or uuid4())
         display_name = connection.display_name.strip()
         if not display_name:
             raise HTTPException(status_code=422, detail="display_name must not be blank")
@@ -1581,7 +4119,6 @@ def create_app(
                     status_code=422,
                     detail=f"unsupported Azure scope: {', '.join(unsupported_scopes)}",
                 )
-            connection_id = str(uuid4())
             try:
                 created = repo.create_connection(
                     current_tenant,
@@ -1628,7 +4165,6 @@ def create_app(
                         "AI application evidence bundle"
                     ),
                 )
-            connection_id = str(uuid4())
             try:
                 created = repo.create_connection(
                     current_tenant,
@@ -1675,7 +4211,6 @@ def create_app(
                         "read-only audit bundle"
                     ),
                 )
-            connection_id = str(uuid4())
             try:
                 created = repo.create_connection(
                     current_tenant,
@@ -1724,7 +4259,6 @@ def create_app(
                     status_code=422,
                     detail=f"unsupported Google Cloud scope: {', '.join(unsupported_scopes)}",
                 )
-            connection_id = str(uuid4())
             try:
                 principal = provisioner.create_principal(
                     connection_id=connection_id,
@@ -1774,7 +4308,6 @@ def create_app(
                     status_code=422,
                     detail=f"unsupported GitHub scope: {', '.join(unsupported_scopes)}",
                 )
-            connection_id = str(uuid4())
             try:
                 created = repo.create_connection(
                     current_tenant,
@@ -1817,7 +4350,6 @@ def create_app(
                     status_code=422,
                     detail=f"unsupported Azure Repos scope: {', '.join(unsupported_scopes)}",
                 )
-            connection_id = str(uuid4())
             try:
                 created = repo.create_connection(
                     current_tenant,
@@ -1871,10 +4403,24 @@ def create_app(
                 status_code=422,
                 detail=f"unsupported AWS scope: {', '.join(unsupported_scopes)}",
             )
-        connection_id = str(uuid4())
         external_id = f"denali-{current_tenant}-{connection_id}"
         role_arn = (
             f"arn:{connection.partition}:iam::{connection.account_id}:role/{connection.role_name}"
+        )
+        from denali.connections.aws_selected_resource import parse_selection, selected_coverage_plan
+
+        selected_resource = (
+            connection.selected_resource.model_dump() if connection.selected_resource else None
+        )
+        coverage_plan = (
+            selected_coverage_plan(parse_selection(selected_resource))
+            if selected_resource
+            else aws_connection_coverage_plan(
+                scopes,
+                regions if connection.coverage_mode == AWS_COVERAGE_SELECTED else ["all-enabled"],
+                deployment_region=connection.deployment_region,
+                coverage_mode=connection.coverage_mode,
+            )
         )
         try:
             created = repo.create_connection(
@@ -1885,29 +4431,66 @@ def create_app(
                 credential_type="aws_assume_role",
                 credential_reference={"role_arn": role_arn, "external_id": external_id},
                 declared_scopes=scopes,
-                coverage_plan=aws_connection_coverage_plan(
-                    scopes,
-                    (
-                        regions
-                        if connection.coverage_mode == AWS_COVERAGE_SELECTED
-                        else ["all-enabled"]
-                    ),
-                    deployment_region=connection.deployment_region,
-                    coverage_mode=connection.coverage_mode,
-                ),
+                coverage_plan=coverage_plan,
                 configuration={
                     "account_id": connection.account_id,
                     "partition": connection.partition,
                     "deployment_region": connection.deployment_region,
                     "coverage_mode": connection.coverage_mode,
-                    "regions": regions if connection.coverage_mode == AWS_COVERAGE_SELECTED else [],
+                    "regions": (
+                        regions if connection.coverage_mode != AWS_COVERAGE_AUTOMATIC else []
+                    ),
                     "role_name": connection.role_name,
                     "stack_scopes": [],
+                    **({"selected_resource": selected_resource} if selected_resource else {}),
                 },
             )
             return _with_validation_state(request, current_tenant, created)
         except ValueError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
+
+    def read_connection_job(
+        request: Request, response: Response, connection_id: UUID, job_id: UUID, *, job_type: str
+    ) -> dict[str, Any]:
+        if request.query_params or any(
+            request.path_params[name] != str(value)
+            for name, value in (("connection_id", connection_id), ("job_id", job_id))
+        ):
+            raise HTTPException(status_code=422, detail="canonical job identifiers required")
+        repo, current_tenant = _context(request)
+        row = repo.connection_job_status(
+            current_tenant, str(connection_id), str(job_id), job_type=job_type
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="connection job not found")
+        response.headers["Cache-Control"] = "no-store"
+        return {
+            key: row[key]
+            for key in (
+                "job_id",
+                "connection_id",
+                "job_type",
+                "collection_kind",
+                "state",
+                "attempt_count",
+                "created_at",
+                "started_at",
+                "completed_at",
+                "error_code",
+            )
+        }
+
+    @app.get("/v1/connections/{connection_id}/validation-jobs/{job_id}")
+    def connection_validation_job_status(
+        request: Request, response: Response, connection_id: UUID, job_id: UUID
+    ) -> dict[str, Any]:
+        return read_connection_job(request, response, connection_id, job_id, job_type="validation")
+
+    @app.get("/v1/connections/{connection_id}/collection-jobs/{job_id}")
+    def connection_collection_job_status(
+        request: Request, response: Response, connection_id: UUID, job_id: UUID
+    ) -> dict[str, Any]:
+        return read_connection_job(request, response, connection_id, job_id, job_type="collection")
 
     @app.get("/v1/connections/{connection_id}")
     def connection_detail(request: Request, connection_id: UUID) -> dict[str, Any]:
@@ -1915,7 +4498,9 @@ def create_app(
         row = repo.get_connection(current_tenant, str(connection_id))
         if row is None:
             raise HTTPException(status_code=404, detail="connection not found")
-        return _with_validation_state(request, current_tenant, row)
+        return _present_connections(
+            request, [_with_validation_state(request, current_tenant, row)]
+        )[0]
 
     @app.get("/v1/connections/{connection_id}/aws/cloudformation.yaml")
     def aws_connection_cloudformation(request: Request, connection_id: UUID) -> PlainTextResponse:
@@ -1923,6 +4508,8 @@ def create_app(
         target = repo.get_connection_validation_target(current_tenant, str(connection_id))
         if target is None or target["provider"] != "aws":
             raise HTTPException(status_code=404, detail="AWS connection not found")
+        if target.get("credential_type") == "platform_shared_aws":
+            raise HTTPException(status_code=409, detail="role setup is managed by the platform")
         template = render_cloudformation(target)
         filename = f"denali-aws-{connection_id}.yaml"
         return PlainTextResponse(
@@ -1942,6 +4529,8 @@ def create_app(
         target = repo.get_connection_validation_target(current_tenant, str(connection_id))
         if target is None or target["provider"] != "aws":
             raise HTTPException(status_code=404, detail="AWS connection not found")
+        if target.get("credential_type") == "platform_shared_aws":
+            raise HTTPException(status_code=409, detail="role setup is managed by the platform")
         if target["lifecycle_state"] != "active":
             raise HTTPException(status_code=409, detail="disabled connections cannot be launched")
         launcher = request.app.state.cloudformation_launcher
@@ -2007,6 +4596,8 @@ def create_app(
         target = repo.get_connection_validation_target(current_tenant, str(connection_id))
         if target is None or target["provider"] != "azure":
             raise HTTPException(status_code=404, detail="Azure connection not found")
+        if target.get("credential_type") == "platform_shared_azure":
+            raise HTTPException(status_code=409, detail="shared Azure setup belongs to Platform")
         if target["lifecycle_state"] != "active":
             raise HTTPException(status_code=409, detail="disabled connections cannot be launched")
         launcher = request.app.state.azure_setup_launcher
@@ -2064,6 +4655,8 @@ def create_app(
         target = repo.get_connection_validation_target(current_tenant, str(connection_id))
         if target is None or target["provider"] != "azure":
             raise HTTPException(status_code=404, detail="Azure connection not found")
+        if target.get("credential_type") == "platform_shared_azure":
+            raise HTTPException(status_code=409, detail="shared Azure setup belongs to Platform")
         if target["lifecycle_state"] != "active":
             raise HTTPException(status_code=409, detail="disabled connections cannot be completed")
         payload = _decode_azure_completion_code(completion.completion_code)
@@ -2143,6 +4736,8 @@ def create_app(
         target = repo.get_connection_validation_target(current_tenant, str(connection_id))
         if target is None or target["provider"] != "entra":
             raise HTTPException(status_code=404, detail="Microsoft Entra connection not found")
+        if target.get("credential_type") == "platform_shared_entra":
+            raise HTTPException(status_code=409, detail="shared Entra consent belongs to Platform")
         if target["lifecycle_state"] != "active":
             raise HTTPException(status_code=409, detail="disabled connections cannot be launched")
         consent_client = request.app.state.entra_consent_client
@@ -2276,6 +4871,10 @@ def create_app(
         target = repo.get_connection_validation_target(current_tenant, str(connection_id))
         if target is None or target["provider"] != "gcp":
             raise HTTPException(status_code=404, detail="Google Cloud connection not found")
+        if target.get("credential_type") == "platform_shared_gcp":
+            raise HTTPException(
+                status_code=409, detail="shared Google Cloud setup belongs to Platform"
+            )
         if target["lifecycle_state"] != "active":
             raise HTTPException(status_code=409, detail="disabled connections cannot be launched")
         launcher = request.app.state.gcp_setup_launcher
@@ -2332,6 +4931,10 @@ def create_app(
         target = repo.get_connection_validation_target(current_tenant, str(connection_id))
         if target is None or target["provider"] != "gcp":
             raise HTTPException(status_code=404, detail="Google Cloud connection not found")
+        if target.get("credential_type") == "platform_shared_gcp":
+            raise HTTPException(
+                status_code=409, detail="shared Google Cloud setup belongs to Platform"
+            )
         if target["lifecycle_state"] != "active":
             raise HTTPException(status_code=409, detail="disabled connections cannot be completed")
         payload = _decode_gcp_completion_code(completion.completion_code)
@@ -2398,7 +5001,11 @@ def create_app(
     ) -> dict[str, Any]:
         repo, current_tenant = _context(request)
         target = repo.get_connection_validation_target(current_tenant, str(connection_id))
-        if target is None or target["provider"] != "github":
+        if (
+            target is None
+            or target["provider"] != "github"
+            or target.get("credential_type") == "platform_shared_github"
+        ):
             raise HTTPException(status_code=404, detail="GitHub connection not found")
         if target["lifecycle_state"] != "active":
             raise HTTPException(status_code=409, detail="disabled connections cannot be launched")
@@ -2439,7 +5046,11 @@ def create_app(
         state_tenant, connection_id = _github_state_context(state)
         repo, current_tenant = _context_for_tenant(request, state_tenant)
         target = repo.get_connection_validation_target(current_tenant, connection_id)
-        if target is None or target["provider"] != "github":
+        if (
+            target is None
+            or target["provider"] != "github"
+            or target.get("credential_type") == "platform_shared_github"
+        ):
             raise HTTPException(status_code=404, detail="GitHub connection not found")
         expected_hash = target["credential_reference"].get("install_state_sha256")
         if not expected_hash or not hmac.compare_digest(expected_hash, _sha256_text(state)):
@@ -2482,7 +5093,11 @@ def create_app(
         state_tenant, connection_id = _github_state_context(state)
         repo, current_tenant = _context_for_tenant(request, state_tenant)
         target = repo.get_connection_validation_target(current_tenant, connection_id)
-        if target is None or target["provider"] != "github":
+        if (
+            target is None
+            or target["provider"] != "github"
+            or target.get("credential_type") == "platform_shared_github"
+        ):
             raise HTTPException(status_code=404, detail="GitHub connection not found")
         expected_hash = target["credential_reference"].get("oauth_state_sha256")
         if not expected_hash or not hmac.compare_digest(expected_hash, _sha256_text(state)):
@@ -2561,6 +5176,10 @@ def create_app(
         target = repo.get_connection_validation_target(current_tenant, str(connection_id))
         if target is None or target["provider"] != "google_workspace":
             raise HTTPException(status_code=404, detail="Google Workspace connection not found")
+        if target.get("credential_type") == SHARED_WORKSPACE_CREDENTIAL_TYPE:
+            raise HTTPException(
+                status_code=409, detail="shared Workspace authorization belongs to Platform"
+            )
         if target["lifecycle_state"] != "active":
             raise HTTPException(status_code=409, detail="disabled connections cannot be set up")
         if request.app.state.google_workspace_operator is None:
@@ -2828,8 +5447,10 @@ def create_app(
                 status_code=409,
                 detail="complete Azure Repos repository selection before validation",
             )
-        if target["provider"] == "entra" and not target["configuration"].get("onboarding", {}).get(
-            "completed_at"
+        if (
+            target["provider"] == "entra"
+            and target.get("credential_type") != "platform_shared_entra"
+            and not target["configuration"].get("onboarding", {}).get("completed_at")
         ):
             raise HTTPException(
                 status_code=409,
@@ -2863,7 +5484,9 @@ def create_app(
             raise HTTPException(status_code=404, detail="Microsoft Entra connection not found")
         if target["lifecycle_state"] != "active":
             raise HTTPException(status_code=409, detail="disabled connections cannot collect")
-        if not target["configuration"].get("onboarding", {}).get("completed_at"):
+        if target.get("credential_type") != "platform_shared_entra" and not target[
+            "configuration"
+        ].get("onboarding", {}).get("completed_at"):
             raise HTTPException(
                 status_code=409,
                 detail="complete Microsoft Entra admin consent before collection",
@@ -2896,6 +5519,7 @@ def create_app(
         request: Request,
         background_tasks: BackgroundTasks,
         connection_id: UUID,
+        payload: GitHubCollectionRequest | None = None,
     ) -> dict[str, str]:
         repo, current_tenant = _context(request)
         target = repo.get_connection_validation_target(current_tenant, str(connection_id))
@@ -2908,7 +5532,17 @@ def create_app(
                 status_code=409,
                 detail="complete GitHub App installation before collecting source",
             )
-        return queue_github_collection(request, background_tasks, repo, current_tenant, target)
+        retry_of = str(payload.retry_of) if payload and payload.retry_of else None
+        if retry_of and (
+            request.app.state.collection_dispatcher is None
+            or not callable(getattr(repo, "create_connection_collection_job", None))
+        ):
+            raise HTTPException(
+                status_code=409, detail="Targeted retries require hosted durable collection"
+            )
+        return queue_github_collection(
+            request, background_tasks, repo, current_tenant, target, retry_of=retry_of
+        )
 
     @app.post("/v1/connections/{connection_id}/azure-repos/collect", status_code=202)
     def collect_azure_repos_source(
@@ -3135,10 +5769,358 @@ def create_app(
             raise HTTPException(status_code=404, detail="connection not found")
         return Response(status_code=204)
 
+    @app.get("/v1/connection-setup-summaries/{connection_id}")
+    def connection_setup_summary(request: Request, connection_id: UUID) -> dict[str, Any]:
+        repo, current_tenant = _context(request)
+        # Existing public serialization removes internal setup state and PKCE.
+        row = repo.get_connection(current_tenant, str(connection_id))
+        if row is None:
+            raise HTTPException(status_code=404, detail="connection not found")
+        return setup_summary(row)
+
+    def bounded_setup_template(template: PlainTextResponse) -> dict[str, Any]:
+        if len(template.body) > 131072:
+            raise HTTPException(
+                status_code=502, detail="setup template exceeds the capability limit"
+            )
+        return {"media_type": "application/yaml", "template": template.body.decode()}
+
+    @app.get("/v1/connection-setup-templates/aws/{connection_id}")
+    def capability_aws_template(request: Request, connection_id: UUID) -> dict[str, Any]:
+        return bounded_setup_template(aws_connection_cloudformation(request, connection_id))
+
+    def shared_aws_boundary(request: Request, connection_id: UUID) -> dict[str, Any]:
+        listing = _shared_request(request, "GET", "/v1/connections")
+        if not isinstance(listing, dict) or not isinstance(listing.get("items"), list):
+            raise HTTPException(status_code=502, detail="invalid shared connection list")
+        shared = next(
+            (
+                item
+                for item in listing["items"]
+                if isinstance(item, dict)
+                and item.get("id") == str(connection_id)
+                and item.get("connection_kind") == "shared_aws"
+            ),
+            None,
+        )
+        if shared is None:
+            raise HTTPException(status_code=404, detail="shared AWS connection not found")
+        return shared
+
+    @app.get("/v1/shared/connection-summaries")
+    def shared_connection_summaries(
+        request: Request,
+        limit: int = Query(default=20, ge=1, le=100),
+        offset: int = Query(default=0, ge=0, le=100000),
+    ) -> dict[str, Any]:
+        listing = _shared_request(request, "GET", "/v1/connections")
+        if not isinstance(listing, dict) or not isinstance(listing.get("items"), list):
+            raise HTTPException(status_code=502, detail="invalid shared connection list")
+        rows = sorted(
+            (shared_summary(item) for item in listing["items"] if isinstance(item, dict)),
+            key=lambda item: str(item.get("id", "")),
+        )
+        return {
+            "items": rows[offset : offset + limit],
+            "limit": limit,
+            "offset": offset,
+            "has_more": len(rows) > offset + limit,
+        }
+
+    @app.get("/v1/shared/connection-summaries/aws/{connection_id}")
+    def shared_aws_summary(request: Request, connection_id: UUID) -> dict[str, Any]:
+        shared = shared_aws_boundary(request, connection_id)
+        status = shared_aws_validation_status(request, connection_id)
+        return {
+            "connection": shared_summary(shared),
+            "validation": {
+                key: status[key]
+                for key in (
+                    "health_state",
+                    "credential_state",
+                    "last_validated_at",
+                    "job_id",
+                    "job_state",
+                    "job_error_code",
+                )
+                if key in status
+            },
+        }
+
+    @app.get("/v1/shared/connection-setup-templates/aws/{connection_id}")
+    def capability_shared_aws_template(request: Request, connection_id: UUID) -> dict[str, Any]:
+        shared_aws_boundary(request, connection_id)
+        return bounded_setup_template(shared_aws_cloudformation(request, connection_id))
+
+    @app.post("/internal/v1/capabilities/connections/actions")
+    def gateway_connection_action(
+        request: Request,
+        background_tasks: BackgroundTasks,
+        action: GatewayConnectionAction,
+    ) -> JSONResponse:
+        repo, current_tenant = _context(request)
+        if action.expected_org_id != request.state.denali_auth.organization_id:
+            raise HTTPException(status_code=409, detail="active organization changed")
+        if request.query_params:
+            raise HTTPException(status_code=422, detail="query parameters are not accepted")
+        key = _gateway_idempotency_key(request)
+        claim = getattr(repo, "claim_gateway_connection_action", None)
+        finish = getattr(repo, "finish_gateway_connection_action", None)
+        if claim is None or finish is None:
+            raise HTTPException(status_code=503, detail="connection action ledger unavailable")
+        request_hash = hashlib.sha256(action.model_dump_json().encode()).hexdigest()
+        connection_id = (
+            str(uuid4())
+            if action.action == "create"
+            else str(action.connection_id)
+            if hasattr(action, "connection_id")
+            else None
+        )
+        try:
+            fresh, previous = claim(
+                current_tenant,
+                idempotency_key=key,
+                request_hash=request_hash,
+                actor=request.state.denali_auth.user_id,
+                action_kind=action.action,
+                connection_id=connection_id,
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        if not fresh:
+            if previous["state"] != "completed":
+                raise HTTPException(
+                    status_code=409,
+                    detail="action is pending or failed; inspect its target before retrying",
+                )
+            return JSONResponse(
+                content=jsonable_encoder(
+                    {
+                        "action": action.action,
+                        "connection_id": previous["connection_id"],
+                        "status": "completed",
+                        "replayed": True,
+                        "previous_status_code": previous["status_code"],
+                    }
+                )
+            )
+
+        output: dict[str, Any] = {
+            "action": action.action,
+            "connection_id": connection_id,
+            "status": "completed",
+            "replayed": False,
+        }
+        status_code = 200
+        try:
+            if isinstance(action, GatewayConnectionCreate):
+                request.state.gateway_connection_id = connection_id
+                row = create_connection(request, action.connection)
+                output["connection"] = connection_summary(row)
+                status_code = 201
+            elif isinstance(action, (GatewayConnectionSetupLaunch, GatewayConnectionSetupComplete)):
+                target = repo.get_connection_validation_target(current_tenant, connection_id)
+                if target is None or target["provider"] != action.provider:
+                    raise HTTPException(status_code=404, detail="provider connection not found")
+                if target["lifecycle_state"] != "active":
+                    raise HTTPException(
+                        status_code=409, detail="disabled connections cannot be set up"
+                    )
+                if (
+                    action.action == "setup-complete" or action.provider == "aws"
+                ) and request.app.state.validation_dispatcher is None:
+                    raise HTTPException(
+                        status_code=503, detail="durable validation dispatcher unavailable"
+                    )
+                identifier = UUID(connection_id)
+                if isinstance(action, GatewayConnectionSetupLaunch):
+                    response = Response()
+                    if action.provider == "aws":
+                        result = launch_aws_cloudformation(
+                            request, response, background_tasks, identifier
+                        )
+                    else:
+                        handler = {
+                            "azure": launch_azure_setup,
+                            "entra": launch_entra_setup,
+                            "gcp": launch_gcp_setup,
+                            "github": launch_github_setup,
+                            "azure_repos": launch_azure_repos_setup,
+                        }[action.provider]
+                        result = handler(request, response, identifier)
+                    output["setup"] = {
+                        key: result[key]
+                        for key in (
+                            "launch_url",
+                            "stack_name",
+                            "stack_region",
+                            "template_version",
+                            "template_sha256",
+                            "expires_at",
+                            "validation_status",
+                            "cloud_shell_url",
+                            "script_url",
+                            "setup_command",
+                            "script_version",
+                            "script_sha256",
+                            "principal_email",
+                            "identity_prepared_in_script",
+                            "consent_url",
+                            "install_url",
+                            "app_slug",
+                            "authorize_url",
+                        )
+                        if key in result
+                    }
+                    status_code = 201
+                else:
+                    if action.provider == "azure":
+                        result = complete_azure_setup(
+                            request,
+                            background_tasks,
+                            identifier,
+                            AzureSetupCompletion(completion_code=action.completion_code),
+                        )
+                    elif action.provider == "gcp":
+                        result = complete_gcp_setup(
+                            request,
+                            background_tasks,
+                            identifier,
+                            GcpSetupCompletion(completion_code=action.completion_code),
+                        )
+                    elif action.provider == "azure_repos":
+                        result = complete_azure_repos_setup(
+                            request,
+                            background_tasks,
+                            identifier,
+                            AzureReposSelection(repository_ids=action.repository_ids),
+                        )
+                    else:
+                        result = complete_google_workspace_setup(
+                            request, background_tasks, identifier
+                        )
+                    output["job"] = {
+                        key: result[key] for key in ("status", "connection_id") if key in result
+                    }
+                    status_code = 202
+            elif isinstance(action, GatewayConnectionDisable):
+                row = repo.get_connection(current_tenant, connection_id)
+                if row is None:
+                    raise HTTPException(status_code=404, detail="connection not found")
+                if action.confirmation_name != row["display_name"]:
+                    raise HTTPException(status_code=409, detail="confirmation name does not match")
+                if action.action == "disable":
+                    output["connection"] = connection_summary(
+                        disable_connection(request, UUID(connection_id))
+                    )
+                else:
+                    delete_connection(
+                        request, UUID(connection_id), confirm=action.confirmation_name
+                    )
+            elif isinstance(action, GatewaySharedConnectionCreate):
+                row = create_shared_aws_connection(request, action.connection)
+                connection_id = str(UUID(row["id"]))
+                output.update(connection_id=connection_id, connection=shared_summary(row))
+                status_code = 201
+            elif isinstance(action, GatewaySharedConnectionAttach):
+                row = use_shared_aws_in_denali(
+                    request,
+                    UUID(connection_id),
+                    SharedAwsUseInput(region=action.region, declared_scopes=action.declared_scopes),
+                )
+                output["connection"] = connection_summary(row)
+                status_code = 201
+            elif isinstance(action, GatewaySharedConnectionControl):
+                shared = shared_aws_boundary(request, UUID(connection_id))
+                if action.confirmation_account_id != shared.get("external_account_id"):
+                    raise HTTPException(
+                        status_code=409, detail="confirmation account does not match"
+                    )
+                if action.action == "shared-disable":
+                    disable_shared_aws_connection(request, UUID(connection_id))
+                elif action.action == "shared-validate":
+                    result = validate_shared_aws_connection(request, UUID(connection_id))
+                    output["job"] = {
+                        key: result[key] for key in ("job_id", "state") if key in result
+                    }
+                    status_code = 202
+                else:
+                    result = probe_shared_aws_connection(
+                        request,
+                        UUID(connection_id),
+                        SharedAwsReadProbeInput(region=action.region),
+                        Response(),
+                    )
+                    output["probe"] = {
+                        key: result[key]
+                        for key in ("scope", "region", "read_state", "sample_count")
+                        if key in result
+                    }
+        except HTTPException as error:
+            finish(
+                current_tenant,
+                idempotency_key=key,
+                request_hash=request_hash,
+                connection_id=connection_id,
+                status_code=error.status_code,
+            )
+            raise
+        except Exception as error:
+            finish(
+                current_tenant,
+                idempotency_key=key,
+                request_hash=request_hash,
+                connection_id=connection_id,
+                status_code=502,
+            )
+            raise HTTPException(status_code=502, detail="connection action failed") from error
+        finish(
+            current_tenant,
+            idempotency_key=key,
+            request_hash=request_hash,
+            connection_id=connection_id,
+            status_code=status_code,
+        )
+        return JSONResponse(status_code=status_code, content=jsonable_encoder(output))
+
     @app.get("/v1/inventory/summary")
     def inventory_summary(request: Request) -> dict[str, Any]:
         repo, current_tenant = _context(request)
         return repo.summary(current_tenant)
+
+    @app.get("/internal/v1/results/summary")
+    def gateway_results_summary(request: Request, response: Response) -> dict[str, Any]:
+        repo, current_tenant = _context(request)
+        response.headers["Cache-Control"] = "no-store"
+        return {
+            "inventory": repo.summary(current_tenant),
+            "findings": repo.finding_summary(current_tenant),
+            "issues": repo.issue_summary(current_tenant),
+        }
+
+    @app.get("/internal/v1/results/findings")
+    def gateway_results_findings(
+        request: Request,
+        response: Response,
+        limit: int = Query(default=20, ge=1, le=100),
+        offset: int = Query(default=0, ge=0),
+    ) -> dict[str, Any]:
+        repo, current_tenant = _context(request)
+        response.headers["Cache-Control"] = "no-store"
+        return {
+            "items": repo.list_findings(
+                current_tenant, state=None, severity=None, limit=limit, offset=offset
+            ),
+            "limit": limit,
+            "offset": offset,
+        }
+
+    @app.get("/internal/v1/results/coverage")
+    def gateway_results_coverage(request: Request, response: Response) -> dict[str, Any]:
+        repo, current_tenant = _context(request)
+        rows = repo.latest_coverage(current_tenant)
+        response.headers["Cache-Control"] = "no-store"
+        return {"items": rows[:100], "total": len(rows), "truncated": len(rows) > 100}
 
     @app.get("/v1/inventory/assets")
     def list_assets(
@@ -3207,6 +6189,187 @@ def create_app(
         if row is None:
             raise HTTPException(status_code=404, detail="asset not found")
         return row
+
+    @app.patch("/internal/v1/capabilities/assets/{asset_id}/governance")
+    def gateway_update_governance(
+        request: Request,
+        asset_id: UUID,
+        update: GovernanceUpdate,
+    ) -> dict[str, Any]:
+        repo, current_tenant = _context(request)
+        key = _gateway_idempotency_key(request)
+        mutate_once = getattr(repo, "set_governance_idempotent", None)
+        if mutate_once is None:
+            raise HTTPException(status_code=503, detail="idempotent governance unavailable")
+        try:
+            row = mutate_once(
+                current_tenant,
+                str(asset_id),
+                status=update.status,
+                owner=update.owner,
+                notes=update.notes,
+                actor=request.state.denali_auth.user_id,
+                idempotency_key=key,
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        if row is None:
+            raise HTTPException(status_code=404, detail="asset not found")
+        return row
+
+    @app.post("/internal/v1/capabilities/detections/{detection_id}/responses", status_code=201)
+    def gateway_create_runtime_response(
+        request: Request,
+        detection_id: UUID,
+        proposal: RuntimeResponseCreate,
+    ) -> dict[str, Any]:
+        repo, current_tenant = _context(request)
+        create_once = getattr(repo, "create_runtime_response_request_idempotent", None)
+        if create_once is None:
+            raise HTTPException(status_code=503, detail="idempotent response storage unavailable")
+        key = _gateway_idempotency_key(request)
+        try:
+            row = create_once(
+                current_tenant,
+                str(detection_id),
+                action_type=proposal.action_type,
+                target_asset_id=str(proposal.target_asset_id) if proposal.target_asset_id else None,
+                justification=proposal.justification.strip(),
+                requested_by=request.state.denali_auth.user_id,
+                idempotency_key=key,
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        if row is None:
+            raise HTTPException(status_code=404, detail="detection or response target not found")
+        return row
+
+    @app.patch("/internal/v1/capabilities/detections/{detection_id}/responses/{response_id}")
+    def gateway_review_runtime_response(
+        request: Request,
+        detection_id: UUID,
+        response_id: UUID,
+        review: RuntimeResponseReview,
+    ) -> dict[str, Any]:
+        repo, current_tenant = _context(request)
+        review_once = getattr(repo, "review_runtime_response_request_idempotent", None)
+        if review_once is None:
+            raise HTTPException(status_code=503, detail="idempotent response storage unavailable")
+        key = _gateway_idempotency_key(request)
+        try:
+            row = review_once(
+                current_tenant,
+                str(detection_id),
+                str(response_id),
+                decision=review.decision,
+                review_note=review.review_note,
+                reviewed_by=request.state.denali_auth.user_id,
+                idempotency_key=key,
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        if row is None:
+            raise HTTPException(
+                status_code=409,
+                detail="response unavailable, already reviewed, or requester cannot self-approve",
+            )
+        return row
+
+    def queue_gateway_connection_job(
+        request: Request,
+        connection_id: UUID,
+        *,
+        job_type: str,
+        collection_kind: str | None = None,
+    ) -> dict[str, Any]:
+        repo, current_tenant = _context(request)
+        key = _gateway_idempotency_key(request)
+        target = repo.get_connection_validation_target(current_tenant, str(connection_id))
+        if target is None:
+            raise HTTPException(status_code=404, detail="connection not found")
+        _require_gateway_connection_job_ready(target, collection_kind=collection_kind)
+        if job_type == "validation":
+            validator = _gateway_validators(request).get(str(target["provider"]))
+            dispatcher = request.app.state.validation_dispatcher
+            unavailable = "connection validation is not configured"
+        else:
+            validator = _gateway_collectors(request).get(str(collection_kind))
+            dispatcher = request.app.state.collection_dispatcher
+            unavailable = "connection collection is not configured"
+        if validator is None or dispatcher is None:
+            raise HTTPException(status_code=503, detail=unavailable)
+        reserve = getattr(repo, "create_gateway_connection_job_idempotent", None)
+        if reserve is None:
+            raise HTTPException(status_code=503, detail="durable connection jobs unavailable")
+        try:
+            result, dispatch_needed = reserve(
+                current_tenant,
+                str(connection_id),
+                job_type=job_type,
+                collection_kind=collection_kind,
+                actor=request.state.denali_auth.user_id,
+                idempotency_key=key,
+            )
+        except GatewayConnectionJobCooldown as error:
+            raise HTTPException(
+                status_code=429,
+                detail="connection job recently requested; retry after five minutes",
+                headers={"Retry-After": "300"},
+            ) from error
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        if dispatch_needed:
+            job_id = result["job_id"]
+            try:
+                call_id = dispatcher(job_id)
+                if call_id:
+                    if job_type == "validation":
+                        repo.set_connection_validation_call_id(job_id, call_id)
+                    else:
+                        repo.set_connection_collection_call_id(job_id, call_id)
+            except Exception as error:
+                if job_type == "collection" and collection_kind == "github_source":
+                    logger.warning(
+                        "GitHub gateway collection dispatch is unconfirmed (%s)",
+                        type(error).__name__,
+                        extra={"tenant_id": current_tenant,
+                               "connection_id": str(connection_id), "job_id": job_id,
+                               "error_type": type(error).__name__},
+                    )
+                    return result
+                if job_type == "validation":
+                    repo.fail_connection_validation_job(
+                        job_id, "Unable to dispatch validation worker."
+                    )
+                else:
+                    repo.fail_connection_collection_job(
+                        job_id, "Unable to dispatch collection worker."
+                    )
+                raise HTTPException(
+                    status_code=503, detail="Unable to dispatch connection job"
+                ) from error
+        return result
+
+    @app.post("/internal/v1/capabilities/connections/{connection_id}/validate", status_code=202)
+    def gateway_validate_connection(
+        request: Request,
+        connection_id: UUID,
+        confirmation: GatewayValidateJob,
+    ) -> dict[str, Any]:
+        return queue_gateway_connection_job(request, connection_id, job_type="validation")
+
+    @app.post("/internal/v1/capabilities/connections/{connection_id}/collect", status_code=202)
+    def gateway_collect_connection(
+        request: Request,
+        connection_id: UUID,
+        confirmation: GatewayCollectJob,
+    ) -> dict[str, Any]:
+        return queue_gateway_connection_job(
+            request,
+            connection_id,
+            job_type="collection",
+            collection_kind=confirmation.collection_kind,
+        )
 
     @app.get("/v1/sources/coverage")
     def source_coverage(request: Request) -> dict[str, Any]:
@@ -3586,6 +6749,108 @@ def create_app(
             ) from error
         return {"id": str(job["id"]), "state": str(job["state"])}
 
+    @app.post("/internal/v1/capabilities/vulnerabilities/imports", status_code=202)
+    def gateway_create_vulnerability_import(
+        request: Request, imported: GatewayVulnerabilityImportCreate
+    ) -> dict[str, str]:
+        repo, current_tenant = _context(request)
+        identity: AuthContext = request.state.denali_auth
+        if imported.expected_org_id != identity.organization_id:
+            raise HTTPException(status_code=409, detail="active organization changed")
+        key = _gateway_idempotency_key(request)
+        lookup = getattr(repo, "gateway_vulnerability_import_action", None)
+        create_once = getattr(repo, "create_vulnerability_import_job_idempotent", None)
+        if lookup is None or create_once is None:
+            raise HTTPException(status_code=503, detail="idempotent evidence import unavailable")
+        report_store = request.app.state.evidence_report_store
+        dispatcher = request.app.state.vulnerability_import_dispatcher
+        if report_store is None or dispatcher is None:
+            raise HTTPException(
+                status_code=503, detail="hosted vulnerability evidence import is not configured"
+            )
+        target_asset_id = str(imported.target_asset_id)
+        try:
+            validate_report_pair(imported.syft_report, imported.grype_report)
+            documents = {
+                "syft": encode_report(imported.syft_report),
+                "grype": encode_report(imported.grype_report),
+            }
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        request_hash = hashlib.sha256(
+            json.dumps(
+                [
+                    identity.user_id,
+                    target_asset_id,
+                    imported.authoritative,
+                    imported.syft_report,
+                    imported.grype_report,
+                ],
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+            ).encode()
+        ).hexdigest()
+        try:
+            job = lookup(current_tenant, idempotency_key=key, request_hash=request_hash)
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        if job is None:
+            asset = repo.get_asset(current_tenant, target_asset_id)
+            if (
+                asset is None
+                or asset.get("kind") != "ai_workload"
+                or asset.get("lifecycle_state") != "active"
+            ):
+                raise HTTPException(status_code=404, detail="active AI workload not found")
+            job_id = str(uuid4())
+            try:
+                object_keys = report_store.put_documents(
+                    tenant_id=current_tenant, job_id=job_id, documents=documents
+                )
+            except Exception as error:
+                raise HTTPException(
+                    status_code=502, detail="evidence reports could not be staged"
+                ) from error
+            try:
+                job, created = create_once(
+                    current_tenant,
+                    job_id=job_id,
+                    target_asset_id=target_asset_id,
+                    syft_object_key=object_keys["syft"],
+                    grype_object_key=object_keys["grype"],
+                    authoritative=imported.authoritative,
+                    actor=identity.user_id,
+                    idempotency_key=key,
+                    request_hash=request_hash,
+                )
+            except ValueError as error:
+                report_store.delete_documents(tuple(object_keys.values()))
+                raise HTTPException(status_code=409, detail=str(error)) from error
+            except Exception as error:
+                # A lost commit acknowledgement may have committed the job. Retain
+                # its evidence and let the same-key replay resolve durable state.
+                raise HTTPException(
+                    status_code=503, detail="evidence import storage unavailable"
+                ) from error
+            if not created:
+                # Concurrent retries stage into distinct random-job prefixes. Only
+                # the winning transaction's private objects belong to the job.
+                report_store.delete_documents(tuple(object_keys.values()))
+        if job["state"] == "queued" and not job.get("modal_call_id"):
+            # A replay repairs an API-container exit after the durable commit but
+            # before dispatch. Duplicate spawns are safe: the worker claims one lease.
+            try:
+                call_id = dispatcher(str(job["id"]))
+                if call_id:
+                    repo.set_vulnerability_import_call_id(str(job["id"]), call_id)
+            except Exception as error:
+                # Keep the durable queued job and its documents for a safe retry.
+                raise HTTPException(
+                    status_code=503, detail="evidence import worker unavailable"
+                ) from error
+        return {"id": str(job["id"]), "state": str(job["state"])}
+
     @app.get("/v1/vulnerabilities/imports/{job_id}")
     def vulnerability_import_status(request: Request, job_id: UUID) -> dict[str, Any]:
         repo, current_tenant = _context(request)
@@ -3666,14 +6931,30 @@ def create_app(
         return row
 
     @app.get("/v1/code-to-cloud/deployments")
-    def code_to_cloud_deployments(request: Request) -> dict[str, Any]:
+    def code_to_cloud_deployments(
+        request: Request,
+        limit: int | None = Query(default=None, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+    ) -> dict[str, Any]:
         repo, current_tenant = _context(request)
-        return {"items": repo.code_to_cloud_deployments(current_tenant)}
+        return {
+            "items": repo.code_to_cloud_deployments(current_tenant, limit=limit, offset=offset),
+            "limit": limit,
+            "offset": offset,
+        }
 
     @app.get("/v1/code-to-cloud/observations")
-    def code_to_cloud_observations(request: Request) -> dict[str, Any]:
+    def code_to_cloud_observations(
+        request: Request,
+        limit: int | None = Query(default=None, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+    ) -> dict[str, Any]:
         repo, current_tenant = _context(request)
-        return {"items": repo.code_to_cloud_observations(current_tenant)}
+        return {
+            "items": repo.code_to_cloud_observations(current_tenant, limit=limit, offset=offset),
+            "limit": limit,
+            "offset": offset,
+        }
 
     @app.get("/v1/activity/summary")
     def activity_summary(
@@ -3721,31 +7002,41 @@ def create_app(
         session_key: str = ApiPath(pattern="^[0-9a-f]{64}$"),
     ) -> JSONResponse:
         repo, current_tenant = _context(request)
-        row = repo.get_runtime_session(current_tenant, session_key)
+        gateway_export = (
+            getattr(request.state, "denali_capability", None) == "runtime-session-export"
+        )
+        row = (
+            repo.get_runtime_session(current_tenant, session_key, activity_limit=100)
+            if gateway_export
+            else repo.get_runtime_session(current_tenant, session_key)
+        )
         if row is None:
             raise HTTPException(status_code=404, detail="runtime session not found")
         aws_compatible = row.get("provider") == "aws_agentcore"
         payload = {
             "schema_version": (
-                "denali.aws_agent_session.v1"
-                if aws_compatible
-                else "denali.agent_session.v1"
+                "denali.aws_agent_session.v1" if aws_compatible else "denali.agent_session.v1"
             ),
             "exported_at": datetime.now(UTC),
             "content_policy": "metadata_only",
             "session": row,
         }
-        return JSONResponse(
+        response = JSONResponse(
             content=jsonable_encoder(payload),
             headers={
                 "Cache-Control": "no-store",
                 "Content-Disposition": (
                     f'attachment; filename="denali-'
-                    f'{"aws" if aws_compatible else "agent"}-session-'
+                    f"{'aws' if aws_compatible else 'agent'}-session-"
                     f'{session_key[:12]}.json"'
                 ),
             },
         )
+        if gateway_export and len(response.body) > MAX_GATEWAY_EXPORT_BYTES:
+            raise HTTPException(
+                status_code=413, detail="runtime session export exceeds gateway limit"
+            )
+        return response
 
     @app.get("/v1/activity")
     def list_activity(
@@ -3888,6 +7179,7 @@ def create_app(
             raise HTTPException(status_code=404, detail="runtime detection not found")
         return row
 
+    register_remediation_routes(app)
     return app
 
 
@@ -3901,6 +7193,89 @@ def _context(request: Request) -> tuple[InventoryReader, str]:
             raise HTTPException(status_code=401, detail="authentication required")
         return repository, str(tenant_id)
     return repository, request.app.state.tenant_id
+
+
+def _gateway_idempotency_key(request: Request) -> str:
+    key = request.headers.get("Idempotency-Key", "")
+    if re.fullmatch(r"[A-Za-z0-9_-]{8,128}", key) is None:
+        raise HTTPException(status_code=422, detail="valid Idempotency-Key is required")
+    return key
+
+
+def _gateway_validators(request: Request) -> dict[str, Any]:
+    state = request.app.state
+    return {
+        "aws": state.connection_validator,
+        "azure": state.azure_connection_validator,
+        "entra": state.entra_connection_validator,
+        "gcp": state.gcp_connection_validator,
+        "github": state.github_connection_validator,
+        "azure_repos": state.azure_repos_connection_validator,
+        "google_workspace": state.google_workspace_connection_validator,
+    }
+
+
+def _gateway_collectors(request: Request) -> dict[str, Any]:
+    state = request.app.state
+    return {
+        "aws_deployments": state.aws_deployment_collector,
+        "aws_agent_runtime": state.aws_agent_runtime_collector,
+        "azure_deployments": state.azure_deployment_collector,
+        "azure_agent_runtime": state.azure_agent_runtime_collector,
+        "gcp_deployments": state.gcp_deployment_collector,
+        "entra_ai": state.entra_connection_collector,
+        "github_source": state.github_repository_collector,
+        "azure_repos_source": state.azure_repos_repository_collector,
+        "google_workspace_ai": state.google_workspace_connection_collector,
+    }
+
+
+def _require_gateway_connection_job_ready(
+    target: dict[str, Any], *, collection_kind: str | None
+) -> None:
+    """Apply the browser's setup checks and narrow a collection to one declared plane."""
+
+    provider = str(target["provider"])
+    configuration = target.get("configuration") or {}
+    scopes = set(target.get("declared_scopes") or [])
+    if target["lifecycle_state"] != "active":
+        raise HTTPException(status_code=409, detail="disabled connections cannot start jobs")
+    if provider not in COLLECTION_KINDS_BY_PROVIDER:
+        raise HTTPException(status_code=422, detail="connection provider is not supported")
+    if collection_kind is not None and collection_kind not in GATEWAY_COLLECTION_KINDS:
+        raise HTTPException(status_code=422, detail="collection kind is not supported")
+    if (
+        collection_kind is not None
+        and collection_kind not in COLLECTION_KINDS_BY_PROVIDER[provider]
+    ):
+        raise HTTPException(status_code=422, detail="collection kind does not match provider")
+    if provider == "azure" and not configuration.get("subscriptions"):
+        raise HTTPException(status_code=409, detail="complete Azure subscription selection first")
+    if provider == "gcp" and not configuration.get("projects"):
+        raise HTTPException(status_code=409, detail="complete Google Cloud project selection first")
+    if provider in {"github", "azure_repos"} and not configuration.get("repositories"):
+        raise HTTPException(status_code=409, detail="complete repository selection first")
+    if (
+        provider in {"entra", "google_workspace"}
+        and target.get("credential_type") != "platform_shared_entra"
+        and not configuration.get("onboarding", {}).get("completed_at")
+    ):
+        raise HTTPException(status_code=409, detail="complete provider authorization first")
+    if collection_kind is None:
+        return
+    eligible_scopes = {
+        "aws_deployments": set(AWS_SCOPES) - {AWS_SCOPE_AGENT_RUNTIME_ACTIVITY},
+        "aws_agent_runtime": {AWS_SCOPE_AGENT_RUNTIME_ACTIVITY},
+        "azure_deployments": set(AZURE_SCOPES) - {AZURE_SCOPE_AGENT_RUNTIME_ACTIVITY},
+        "azure_agent_runtime": {AZURE_SCOPE_AGENT_RUNTIME_ACTIVITY},
+        "gcp_deployments": set(GCP_SCOPES),
+        "entra_ai": set(ENTRA_SCOPES),
+        "github_source": {GITHUB_SCOPE_REPOSITORY_CONTENTS},
+        "azure_repos_source": {AZURE_REPOS_SCOPE_CONTENTS},
+        "google_workspace_ai": set(GOOGLE_WORKSPACE_SCOPES),
+    }[collection_kind]
+    if not scopes & eligible_scopes:
+        raise HTTPException(status_code=409, detail="connection has no selected collection scope")
 
 
 def _clerk_admin_context(
@@ -3917,6 +7292,32 @@ def _clerk_admin_context(
             status_code=503, detail="Clerk organization administration is unavailable"
         )
     return identity, clerk_admin
+
+
+def _clerk_invitation_redirect_url() -> str:
+    """Use the server-owned Denali origin, never the caller's Host or Origin header."""
+    configured = os.environ.get("DENALI_WEB_URL", "").strip().rstrip("/")
+    try:
+        url = urlsplit(configured)
+        hostname, port = url.hostname, url.port
+    except ValueError:
+        raise HTTPException(
+            status_code=503, detail="Denali invitation URL is not configured"
+        ) from None
+    local_http = url.scheme == "http" and hostname in {"localhost", "127.0.0.1"}
+    if (
+        not configured
+        or (url.scheme != "https" and not local_http)
+        or hostname is None
+        or port == 0
+        or url.username is not None
+        or url.password is not None
+        or url.path
+        or url.query
+        or url.fragment
+    ):
+        raise HTTPException(status_code=503, detail="Denali invitation URL is not configured")
+    return configured
 
 
 def _normalized_emails(values: list[str]) -> list[str]:
@@ -3952,10 +7353,15 @@ def _context_for_tenant(request: Request, tenant_id: str) -> tuple[InventoryRead
 
 def _with_validation_state(request: Request, tenant_id: str, row: dict[str, Any]) -> dict[str, Any]:
     result = dict(row)
+    identity = getattr(request.state, "denali_auth", None)
+    can_write = (identity.can_write if identity is not None else True) and (
+        request.app.state.deployment_execution.mode != "canary"
+    )
     connection_key = (tenant_id, str(result["id"]))
     result["validation_state"] = _connection_validation_state(request, tenant_id, str(result["id"]))
     result["source_collection_state"] = "idle"
     result["last_source_collection"] = None
+    result["source_collection_progress"] = None
     result["evidence_collection_state"] = "idle"
     result["last_evidence_collection"] = None
     result["deployment_collection_state"] = "idle"
@@ -3983,6 +7389,8 @@ def _with_validation_state(request: Request, tenant_id: str, row: dict[str, Any]
         )
         result[f"{field_prefix}_collection_state"] = status["state"]
         result[f"last_{field_prefix}_collection"] = status["last_result"]
+        if field_prefix == "source":
+            result["source_collection_progress"] = status.get("progress")
         runtime_kind = {
             "aws": ("aws.agent_runtime_activity", "aws_agent_runtime"),
             "azure": ("azure.agent_runtime_activity", "azure_agent_runtime"),
@@ -3996,7 +7404,7 @@ def _with_validation_state(request: Request, tenant_id: str, row: dict[str, Any]
             result["runtime_collection_state"] = runtime_status["state"]
             result["last_runtime_collection"] = runtime_status["last_result"]
         result["setup_capabilities"] = _connection_setup_capabilities(request, result)
-        return result
+        return connection_presentation(result, can_write=can_write)
 
     # Injected in-memory repositories used by local contract tests retain the
     # process-local status path. Hosted PostgreSQL always returns above.
@@ -4031,31 +7439,45 @@ def _with_validation_state(request: Request, tenant_id: str, row: dict[str, Any]
         result["deployment_collection_state"] = "running" if aws_collecting else "idle"
         result["last_deployment_collection"] = aws_collection_result
     result["setup_capabilities"] = _connection_setup_capabilities(request, result)
-    return result
+    return connection_presentation(result, can_write=can_write)
 
 
 def _connection_setup_capabilities(request: Request, result: dict[str, Any]) -> dict[str, bool]:
     return {
         "cloudformation_quick_create": (
-            result["provider"] == "aws" and request.app.state.cloudformation_launcher is not None
+            result["provider"] == "aws"
+            and request.app.state.cloudformation_launcher is not None
+            and result.get("credential_reference", {}).get("type") != "platform_shared_aws"
         ),
         "azure_cloud_shell": (
-            result["provider"] == "azure" and request.app.state.azure_setup_launcher is not None
+            result["provider"] == "azure"
+            and result.get("credential_reference", {}).get("type") != "platform_shared_azure"
+            and request.app.state.azure_setup_launcher is not None
         ),
         "gcp_cloud_shell": (
-            result["provider"] == "gcp" and request.app.state.gcp_setup_launcher is not None
+            result["provider"] == "gcp"
+            and result.get("credential_reference", {}).get("type") != "platform_shared_gcp"
+            and request.app.state.gcp_setup_launcher is not None
         ),
         "github_app": (
-            result["provider"] == "github" and request.app.state.github_app_client is not None
+            result["provider"] == "github"
+            and result.get("credential_reference", {}).get("type") != "platform_shared_github"
+            and request.app.state.github_app_client is not None
         ),
         "azure_repos_oauth": (
-            result["provider"] == "azure_repos" and request.app.state.azure_repos_client is not None
+            result["provider"] == "azure_repos"
+            and request.app.state.azure_repos_client is not None
+            and result.get("credential_reference", {}).get("type") != "platform_shared_azure_repos"
         ),
         "entra_admin_consent": (
-            result["provider"] == "entra" and request.app.state.entra_consent_client is not None
+            result["provider"] == "entra"
+            and result.get("credential_reference", {}).get("type") != "platform_shared_entra"
+            and request.app.state.entra_consent_client is not None
         ),
         "google_workspace_admin_authorization": (
             result["provider"] == "google_workspace"
+            and result.get("credential_reference", {}).get("type")
+            != SHARED_WORKSPACE_CREDENTIAL_TYPE
             and request.app.state.google_workspace_operator is not None
         ),
     }
@@ -4086,6 +7508,7 @@ def _is_public_request(request: Request) -> bool:
         "/v1/connections/github/oauth/callback",
         "/v1/connections/azure-repos/oauth/callback",
         "/v1/connections/entra/setup/callback",
+        "/v1/connections/onboarding/callback",
     }:
         return True
     if re.fullmatch(
@@ -4260,7 +7683,20 @@ def _gcp_principal_provisioner_from_environment() -> GcpConnectionPrincipalProvi
     operator_project_id = os.environ.get("DENALI_GCP_OPERATOR_PROJECT_ID")
     if not operator_project_id:
         return None
-    return GcpConnectionPrincipalProvisioner(operator_project_id=operator_project_id)
+    # Defer pair validation to new provisioning. An invalid optional native pair
+    # must not prevent unrelated Workspace or legacy GCP requests from starting.
+    profile = (
+        NATIVE_GCP_CREDENTIAL_PROFILE
+        if any(
+            os.environ.get(key, "").strip()
+            for key in (NATIVE_GCP_PROVIDER_ENV, NATIVE_GCP_RUNTIME_ENV)
+        )
+        else None
+    )
+    return GcpConnectionPrincipalProvisioner(
+        operator_project_id=operator_project_id,
+        operator_credential_profile=profile,
+    )
 
 
 def _github_app_from_environment() -> GitHubAppClient | None:

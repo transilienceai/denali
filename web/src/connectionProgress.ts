@@ -1,4 +1,6 @@
 import type { Connection } from "./types";
+import { connectionCollectionStatus } from "./connectionCollections.ts";
+import { githubSourceCollectionProgress } from "./githubSourceCollectionProgress.ts";
 
 export type ConnectionProgressStepState = "complete" | "current" | "pending" | "attention";
 
@@ -23,19 +25,6 @@ const PROVIDER_LABELS: Record<Connection["provider"], string> = {
   google_workspace: "Google Workspace",
 };
 
-function collectionState(connection: Connection) {
-  if (connection.provider === "github" || connection.provider === "azure_repos") {
-    return connection.source_collection_state;
-  }
-  if (connection.provider === "entra" || connection.provider === "google_workspace") {
-    return connection.evidence_collection_state;
-  }
-  if (connection.provider === "aws" && connection.runtime_collection_state === "running") {
-    return connection.runtime_collection_state;
-  }
-  return connection.deployment_collection_state;
-}
-
 function busyAction(connection: Connection, busy: string | null) {
   const suffix = `:${connection.id}`;
   return busy?.endsWith(suffix) ? busy.slice(0, -suffix.length) : null;
@@ -44,7 +33,7 @@ function busyAction(connection: Connection, busy: string | null) {
 export function getConnectionProgress(connection: Connection, busy: string | null): ConnectionProgress | null {
   const provider = PROVIDER_LABELS[connection.provider];
   const action = busyAction(connection, busy);
-  const collecting = collectionState(connection) === "running" || action?.startsWith("collect") === true;
+  const collecting = connectionCollectionStatus(connection).running || action?.startsWith("collect") === true;
   const validating = connection.validation_state === "running"
     || action === "validate"
     || action === "complete"
@@ -83,11 +72,12 @@ export function getConnectionProgress(connection: Connection, busy: string | nul
 
   if (collecting) {
     const validationState: ConnectionProgressStepState = connection.health_state === "healthy" ? "complete" : "attention";
+    const sourceProgress = githubSourceCollectionProgress(connection);
     return {
       phase: "collecting",
       eyebrow: "EVIDENCE COLLECTION IN PROGRESS",
-      title: `${provider} evidence is being collected`,
-      detail: "Denali is reading the declared evidence planes in the background. This page refreshes automatically, and it is safe to leave and return.",
+      title: sourceProgress?.title ?? `${provider} evidence is being collected`,
+      detail: sourceProgress ? `${sourceProgress.summary}. ${sourceProgress.detail}` : "Denali is reading the declared evidence planes in the background. This page refreshes automatically, and it is safe to leave and return.",
       steps: [
         { label: "Access setup", state: "complete" },
         { label: "Validate access", state: validationState },
