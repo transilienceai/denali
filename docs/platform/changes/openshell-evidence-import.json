@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "product": "denali",
+  "change": "no_external_change",
+  "reason": "Add a bounded operator-local importer for OpenShell OCSF, policy and prover artifacts with explicit provenance, hashes and loss-aware coverage. It stores only allowlisted metadata, adds no hosted route or provider credential, and does not expose a new shared Platform CLI, REST or MCP operation.",
+  "capabilities": [],
+  "contract_files": [],
+  "documentation_files": [],
+  "test_files": [],
+  "cli": {
+    "impact": "none",
+    "reason": "The package-local denali-openshell-import command is an offline evidence administration utility, not a shared Platform CLI capability; existing user-facing tools and login scopes are unchanged."
+  },
+  "gateway": {
+    "impact": "none",
+    "reason": "No gateway receiver, adapter or MCP schema is added. Retained OpenShell evidence appears only through Denali's existing tenant-scoped activity, coverage and detection projections."
+  }
+}
