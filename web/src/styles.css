@@ -1168,6 +1168,48 @@ textarea::placeholder { color: var(--color-role-text-content-placeholder); }
 .issue-coverage-banner span,
 .issue-coverage-banner > small { color: var(--color-role-text-content-subtle); }
 
+.investigation-metric,
+.investigation-chain > div {
+  border-color: var(--color-role-border-subtle);
+  background: var(--color-role-surface-container-default);
+  color: var(--color-role-text-content-body);
+  box-shadow: var(--shadow-200);
+}
+.investigation-chain {
+  border-color: var(--color-role-border-subtle);
+  background-color: var(--color-role-surface-component-subtle);
+  background-image: radial-gradient(var(--color-role-border-subtle) 1px, transparent 1px);
+}
+.investigation-chain code,
+.investigation-metric em,
+.investigation-identities small,
+.investigation-identities code,
+.investigation-timeline p,
+.investigation-timeline code,
+.investigation-response-boundary p { color: var(--color-role-text-content-subtle); }
+.investigation-identities > button,
+.investigation-timeline > div,
+.investigation-timeline > button { border-color: var(--color-role-border-subtle); color: var(--color-role-text-content-body); }
+.investigation-identities > button:hover,
+.investigation-timeline > button:hover { background: var(--color-role-surface-container-hover); }
+.investigation-constraints > div.attention {
+  border-color: var(--color-role-status-medium-border-focus);
+  background: var(--color-role-status-medium-subtle);
+  color: var(--color-role-status-medium-foreground);
+}
+.investigation-constraints > div.advisory,
+.investigation-response-boundary {
+  border-color: var(--color-role-status-low-border-focus);
+  background: var(--color-role-status-low-subtle);
+  color: var(--color-role-status-low-foreground);
+}
+.investigation-constraints span { color: var(--color-role-text-content-subtle); }
+.investigation-response-boundary strong { color: var(--color-role-text-content-heading); }
+.investigation-response-boundary em {
+  background: var(--color-role-surface-component-subtle);
+  color: var(--color-role-status-low-foreground);
+}
+
 .detection-coverage-card {
   border-color: var(--color-role-status-medium-border-focus);
   background: var(--color-role-status-medium-subtle);
