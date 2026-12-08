@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "product": "denali",
+  "change": "no_external_change",
+  "reason": "Resolve an existing runtime entity reference only after independently collected, tenant-scoped inventory establishes the exact provider natural key. This changes internal persistence reconciliation without adding a route, operation, permission, response field, CLI command or gateway capability.",
+  "capabilities": [],
+  "contract_files": [],
+  "documentation_files": [],
+  "test_files": [],
+  "cli": {
+    "impact": "none",
+    "reason": "Existing inventory, activity and detection tools keep their current names, parameters, scopes and schemas; only an internal exact link may become available after inventory arrives."
+  },
+  "gateway": {
+    "impact": "none",
+    "reason": "No Platform adapter or MCP schema changes; the existing Denali reads continue to expose the same bounded projections through their current receivers."
+  }
+}

@@ -84,6 +84,7 @@ from denali.domain import (
     VulnerabilityMatchMethod,
     VulnerabilityScanSubject,
 )
+from denali.integrations.shared_github import shared_github_binding_id
 from denali.store.db import migrate
 from denali.store.repository import PostgresInventoryRepository
 
@@ -305,6 +306,450 @@ def test_clerk_organization_mapping_is_stable_and_isolated(repository) -> None:
     first = repo.resolve_tenant("org_DenaliPilotA")
     assert repo.resolve_tenant("org_DenaliPilotA") == first
     assert repo.resolve_tenant("org_DenaliPilotB") != first
+
+
+def test_shared_aws_worker_target_uses_server_resolved_org(repository) -> None:
+    _, repo = repository
+    clerk_org_id = f"org_SharedAws{uuid.uuid4().hex}"
+    tenant = repo.resolve_tenant(clerk_org_id)
+    other_tenant = repo.resolve_tenant(f"org_SharedAwsOther{uuid.uuid4().hex}")
+    connection_id = str(uuid.uuid4())
+    created = repo.create_connection(
+        tenant,
+        connection_id=connection_id,
+        provider="aws",
+        display_name=f"Shared AWS {connection_id[:8]}",
+        credential_type="platform_shared_aws",
+        credential_reference={"platform_connection_id": connection_id},
+        declared_scopes=[AWS_SCOPE_BEDROCK_AGENTS],
+        coverage_plan=aws_coverage_plan([AWS_SCOPE_BEDROCK_AGENTS], ["us-east-1"]),
+        configuration={
+            "account_id": "123456789012",
+            "partition": "aws",
+            "coverage_mode": "selected",
+            "regions": ["us-east-1"],
+        },
+    )
+    assert created["credential_reference"] == {
+        "type": "platform_shared_aws",
+        "platform_connection_id": connection_id,
+    }
+    target = repo.get_connection_validation_target(tenant, connection_id)
+    assert target is not None
+    assert target["clerk_organization_id"] == clerk_org_id
+    assert repo.get_connection_validation_target(other_tenant, connection_id) is None
+
+
+def test_shared_github_reference_jobs_are_durable_without_provider_secrets(repository):
+    _, repo = repository
+    marker = uuid.uuid4().hex
+    org = f"org_SharedGitHub{marker}"
+    tenant, other = repo.resolve_tenant(org), repo.resolve_tenant(f"org_OtherGitHub{marker}")
+    connection_id = str(uuid.uuid4())
+    created = repo.create_connection(
+        tenant,
+        connection_id=connection_id,
+        provider="github",
+        display_name="Shared GitHub QA",
+        credential_type="platform_shared_github",
+        credential_reference={
+            "platform_connection_id": connection_id,
+            "installation_id": 99,
+            "token": "synthetic-private-value",
+        },
+        declared_scopes=["github.repository_metadata", "github.repository_contents"],
+        coverage_plan=[],
+        configuration={
+            "coverage_mode": "exact-installation-repositories",
+            "account_id": 7,
+            "repositories": [],
+        },
+    )
+    assert created["credential_reference"] == {
+        "type": "platform_shared_github",
+        "platform_connection_id": connection_id,
+        "installation_id": 99,
+    }
+    assert "synthetic-private-value" not in str(created)
+    target = repo.get_connection_validation_target(tenant, connection_id)
+    assert (
+        target["clerk_organization_id"] == org
+        and target["credential_type"] == "platform_shared_github"
+    )
+    assert repo.get_connection(other, connection_id) is None
+    assert repo.get_connection_validation_target(other, connection_id) is None
+    job, new = repo.create_connection_collection_job(
+        tenant, connection_id, collection_kind="github_source"
+    )
+    duplicate, repeated = repo.create_connection_collection_job(
+        tenant, connection_id, collection_kind="github_source"
+    )
+    assert new and not repeated and job["id"] == duplicate["id"]
+    with pytest.raises(ValueError, match="no longer active"):
+        repo.create_connection_collection_job(other, connection_id, collection_kind="github_source")
+    restarted = PostgresInventoryRepository(DSN)
+    claimed = restarted.claim_connection_collection_job(str(job["id"]), lease_seconds=60)
+    assert (
+        claimed["tenant_id"] == uuid.UUID(tenant) and claimed["collection_kind"] == "github_source"
+    )
+    result = {
+        "state": "complete",
+        "completed_at": datetime.now(UTC).isoformat(),
+        "repositories": [],
+    }
+    restarted.complete_connection_collection_job(str(job["id"]), result)
+    assert (
+        repo.connection_collection_status(tenant, connection_id, collection_kind="github_source")[
+            "last_result"
+        ]
+        == {**result, "job_id": str(job["id"])}
+    )
+
+
+def test_shared_github_subset_binding_jobs_and_local_lifecycle_are_independent(repository):
+    _, repo = repository
+    marker = uuid.uuid4().hex
+    org = f"org_GithubSubset{marker}"
+    tenant = repo.resolve_tenant(org)
+    other = repo.resolve_tenant(f"org_GithubSubsetOther{marker}")
+    platform_id = str(uuid.uuid4())
+    scopes = ["github.repository_metadata", "github.repository_contents"]
+    local_id = shared_github_binding_id(org, platform_id, [43], scopes)
+    assert local_id != platform_id
+    reference = {"platform_connection_id": platform_id, "installation_id": 99}
+    configurations = {
+        platform_id: {
+            "coverage_mode": "exact-installation-repositories",
+            "account_id": 7,
+            "account_login": "transilienceai",
+            "repositories": [{"id": 42, "full_name": "transilienceai/existing"}],
+        },
+        local_id: {
+            "coverage_mode": "exact-selected-repositories",
+            "account_id": 7,
+            "account_login": "transilienceai",
+            "repositories": [{"id": 43, "full_name": "transilienceai/isolated-qa"}],
+        },
+    }
+    for connection_id, configuration in configurations.items():
+        repo.create_connection(
+            tenant,
+            connection_id=connection_id,
+            provider="github",
+            display_name=f"Shared GitHub {connection_id[:8]}",
+            credential_type="platform_shared_github",
+            credential_reference=reference,
+            declared_scopes=scopes,
+            coverage_plan=[],
+            configuration=configuration,
+        )
+    legacy_snapshot = repo.get_connection(tenant, platform_id)
+    restarted = PostgresInventoryRepository(DSN)
+    target = restarted.get_connection_validation_target(tenant, local_id)
+    assert target["clerk_organization_id"] == org
+    assert str(target["id"]) == local_id
+    assert target["credential_reference"] == reference
+    assert target["configuration"] == configurations[local_id]
+    assert restarted.get_connection_validation_target(other, local_id) is None
+    legacy_job, legacy_new = repo.create_connection_collection_job(
+        tenant, platform_id, collection_kind="github_source"
+    )
+    subset_job, subset_new = repo.create_connection_collection_job(
+        tenant, local_id, collection_kind="github_source"
+    )
+    assert legacy_new and subset_new and subset_job["id"] != legacy_job["id"]
+    duplicate, repeated = restarted.create_connection_collection_job(
+        tenant, local_id, collection_kind="github_source"
+    )
+    assert not repeated and duplicate["id"] == subset_job["id"]
+    with pytest.raises(ValueError, match="no longer active"):
+        restarted.create_connection_collection_job(other, local_id, collection_kind="github_source")
+    assert repo.disable_connection(tenant, local_id) is None  # queued job fences local disable
+    claimed = restarted.claim_connection_collection_job(str(subset_job["id"]), lease_seconds=60)
+    assert claimed["connection_id"] == uuid.UUID(local_id)
+    result = {
+        "state": "complete",
+        "repositories": [],
+        "completed_at": datetime.now(UTC).isoformat(),
+    }
+    restarted.complete_connection_collection_job(str(subset_job["id"]), result)
+    assert (
+        repo.connection_collection_status(tenant, local_id, collection_kind="github_source")[
+            "last_result"
+        ]
+        == {**result, "job_id": str(subset_job["id"])}
+    )
+    assert repo.disable_connection(other, local_id) is None
+    assert repo.delete_connection(other, local_id) == "not_found"
+    assert repo.delete_connection(tenant, local_id) == "active"
+    assert repo.disable_connection(tenant, local_id)["lifecycle_state"] == "disabled"
+    assert repo.delete_connection(tenant, local_id) == "deleted"
+    assert repo.get_connection(tenant, local_id) is None
+    assert repo.get_connection(tenant, platform_id) == legacy_snapshot
+    assert (
+        repo.connection_collection_status(tenant, platform_id, collection_kind="github_source")[
+            "state"
+        ]
+        == "running"
+    )
+    surviving = restarted.claim_connection_collection_job(str(legacy_job["id"]), lease_seconds=60)
+    assert surviving["connection_id"] == uuid.UUID(platform_id)
+
+
+def test_shared_gcp_reference_jobs_and_worker_target_are_durable_and_tenant_bound(repository):
+    _, repo = repository
+    marker = uuid.uuid4().hex
+    org = f"org_SharedGcp{marker}"
+    tenant = repo.resolve_tenant(org)
+    other = repo.resolve_tenant(f"org_SharedGcpOther{marker}")
+    connection_id = str(uuid.uuid4())
+    projects = [{"id": "shared-ai-project", "number": "123456789012", "name": "shared-ai-project"}]
+    created = repo.create_connection(
+        tenant,
+        connection_id=connection_id,
+        provider="gcp",
+        display_name="Shared GCP contract",
+        credential_type="platform_shared_gcp",
+        credential_reference={"platform_connection_id": connection_id},
+        declared_scopes=["gcp.code_to_cloud"],
+        coverage_plan=gcp_coverage_plan(["gcp.code_to_cloud"], projects),
+        configuration={"coverage_mode": "selected-projects", "projects": projects},
+    )
+    assert created["credential_reference"] == {
+        "type": "platform_shared_gcp",
+        "platform_connection_id": connection_id,
+    }
+    target = repo.get_connection_validation_target(tenant, connection_id)
+    assert target["clerk_organization_id"] == org
+    assert target["credential_type"] == "platform_shared_gcp"
+    assert "principal_email" not in target["credential_reference"]
+    assert repo.get_connection_validation_target(other, connection_id) is None
+    assert repo.get_connection(other, connection_id) is None
+    job, new = repo.create_connection_collection_job(
+        tenant, connection_id, collection_kind="gcp_deployments"
+    )
+    duplicate, duplicate_new = repo.create_connection_collection_job(
+        tenant, connection_id, collection_kind="gcp_deployments"
+    )
+    assert new and not duplicate_new and job["id"] == duplicate["id"]
+    with pytest.raises(ValueError, match="no longer active"):
+        repo.create_connection_collection_job(
+            other, connection_id, collection_kind="gcp_deployments"
+        )
+    restarted = PostgresInventoryRepository(DSN)
+    claimed = restarted.claim_connection_collection_job(str(job["id"]), lease_seconds=60)
+    assert claimed["tenant_id"] == uuid.UUID(tenant)
+    assert claimed["collection_kind"] == "gcp_deployments"
+    result = {"state": "complete", "completed_at": datetime.now(UTC).isoformat(), "projects": []}
+    restarted.complete_connection_collection_job(str(job["id"]), result)
+    assert (
+        repo.connection_collection_status(tenant, connection_id, collection_kind="gcp_deployments")[
+            "last_result"
+        ]
+        == result
+    )
+    repo.disable_connection(tenant, connection_id)
+    with pytest.raises(ValueError, match="no longer active"):
+        repo.create_connection_collection_job(
+            tenant, connection_id, collection_kind="gcp_deployments"
+        )
+
+
+@pytest.mark.parametrize(
+    "provider,collection_kind", [("azure", "azure_deployments"), ("entra", "entra_ai")]
+)
+def test_shared_microsoft_reference_jobs_survive_restart_and_reject_foreign_tenant(
+    repository, provider, collection_kind
+):
+    from denali.integrations.shared_microsoft import SHARED_AZURE_SCOPES
+
+    _, repo = repository
+    marker = uuid.uuid4().hex
+    org = f"org_SharedMicrosoft{marker}"
+    tenant = repo.resolve_tenant(org)
+    other = repo.resolve_tenant(f"org_SharedMicrosoftOther{marker}")
+    connection_id = str(uuid.uuid4())
+    microsoft_tenant = str(uuid.uuid4())
+    scopes = list(SHARED_AZURE_SCOPES if provider == "azure" else ENTRA_SCOPES)
+    subscriptions = [{"id": str(uuid.uuid4()), "name": "Selected subscription"}]
+    coverage = (
+        azure_coverage_plan(scopes, subscriptions)
+        if provider == "azure"
+        else entra_coverage_plan(scopes, microsoft_tenant)
+    )
+    configuration = {
+        "tenant_id": microsoft_tenant,
+        "coverage_mode": "selected-subscriptions"
+        if provider == "azure"
+        else "tenant-wide-admin-consent",
+    }
+    if provider == "azure":
+        configuration["subscriptions"] = subscriptions
+    created = repo.create_connection(
+        tenant,
+        connection_id=connection_id,
+        provider=provider,
+        display_name=f"Shared {provider} contract",
+        credential_type=f"platform_shared_{provider}",
+        credential_reference={"platform_connection_id": connection_id},
+        declared_scopes=scopes,
+        coverage_plan=coverage,
+        configuration=configuration,
+    )
+    assert created["credential_reference"] == {
+        "type": f"platform_shared_{provider}",
+        "platform_connection_id": connection_id,
+    }
+    target = repo.get_connection_validation_target(tenant, connection_id)
+    assert target["clerk_organization_id"] == org
+    assert target["credential_reference"] == {"platform_connection_id": connection_id}
+    assert repo.get_connection(other, connection_id) is None
+    assert repo.get_connection_validation_target(other, connection_id) is None
+    assert repo.disable_connection(other, connection_id) is None
+    validation, new = repo.create_connection_validation_job(
+        tenant, connection_id, wait_for_credentials=False, wait_for_healthy=False
+    )
+    repeated_validation, repeated_new = repo.create_connection_validation_job(
+        tenant, connection_id, wait_for_credentials=False, wait_for_healthy=False
+    )
+    assert new and not repeated_new and repeated_validation["id"] == validation["id"]
+    repo.fail_connection_validation_job(str(validation["id"]), "Offline test terminal state.")
+    job, new = repo.create_connection_collection_job(
+        tenant, connection_id, collection_kind=collection_kind
+    )
+    duplicate, duplicate_new = repo.create_connection_collection_job(
+        tenant, connection_id, collection_kind=collection_kind
+    )
+    assert new and not duplicate_new and job["id"] == duplicate["id"]
+    with pytest.raises(ValueError, match="no longer active"):
+        repo.create_connection_collection_job(other, connection_id, collection_kind=collection_kind)
+    restarted = PostgresInventoryRepository(DSN)
+    claimed = restarted.claim_connection_collection_job(str(job["id"]), lease_seconds=60)
+    assert claimed["tenant_id"] == uuid.UUID(tenant)
+    assert claimed["collection_kind"] == collection_kind
+    restarted.complete_connection_collection_job(str(job["id"]), {"state": "complete"})
+    retained = repo.connection_collection_status(
+        tenant, connection_id, collection_kind=collection_kind
+    )["last_result"]
+    assert retained["state"] == "complete" and retained["completed_at"]
+    repo.disable_connection(tenant, connection_id)
+    with pytest.raises(ValueError, match="no longer active"):
+        repo.create_connection_collection_job(
+            tenant, connection_id, collection_kind=collection_kind
+        )
+
+
+@pytest.mark.parametrize("provider", ["azure", "entra"])
+def test_shared_microsoft_attachment_allows_durable_browser_and_gateway_jobs(
+    repository, provider, monkeypatch
+):
+    from fastapi.testclient import TestClient
+    from test_shared_gcp_api import Authenticator
+    from test_shared_microsoft_api import AUTH, MEMBER, Broker, payload
+
+    from denali.api.app import _require_gateway_connection_job_ready, create_app
+
+    monkeypatch.setenv(f"DENALI_PLATFORM_{provider.upper()}_ENABLED", "true")
+    _, repo = repository
+    broker = Broker(provider)
+    connection_id = str(uuid.uuid4())
+    broker.listing[0]["id"] = connection_id
+    broker.listing[0]["display_name"] = f"Shared Microsoft {connection_id[:8]}"
+    dispatched = []
+    application = create_app(
+        repository=repo,
+        auth_mode="clerk",
+        authenticator=Authenticator(),
+        shared_connections_client=broker,
+        migrate_on_start=False,
+        validation_dispatcher=lambda job: dispatched.append(("validation", job)),
+        collection_dispatcher=lambda job: dispatched.append(("collection", job)),
+    )
+    kind = "azure_deployments" if provider == "azure" else "entra_ai"
+    collect_suffix = "azure/collect-deployments" if provider == "azure" else "entra/collect"
+    collect_path = f"/v1/connections/{connection_id}/{collect_suffix}"
+    with TestClient(application) as test:
+        attached = test.post(
+            f"/v1/shared/connections/{provider}/{connection_id}/use-in-denali",
+            headers=AUTH,
+            json={"declared_scopes": payload(provider)["declared_scopes"]},
+        )
+        assert attached.status_code == 201
+        local_tenant = repo.resolve_tenant("org_alpha")
+        target = repo.get_connection_validation_target(local_tenant, connection_id)
+        assert "onboarding" not in target["configuration"]
+        _require_gateway_connection_job_ready(target, collection_kind=None)
+        _require_gateway_connection_job_ready(target, collection_kind=kind)
+        assert (
+            test.post(f"/v1/connections/{connection_id}/validate", headers=AUTH).status_code == 202
+        )
+        assert test.post(collect_path, headers=AUTH).status_code == 202
+        authorized_dispatches = list(dispatched)
+        assert test.post(collect_path, headers=MEMBER).status_code == 403
+        assert (
+            test.post(collect_path, headers={"Authorization": "Bearer beta-admin"}).status_code
+            == 404
+        )
+        assert test.get(f"/v1/connections/{connection_id}", headers=MEMBER).status_code == 200
+        assert dispatched == authorized_dispatches
+    expected_collection_kinds = (
+        {"azure_deployments", "azure_agent_runtime"} if provider == "azure" else {"entra_ai"}
+    )
+    assert [kind for kind, _job in dispatched] == ["validation"] + ["collection"] * len(
+        expected_collection_kinds
+    )
+    assert len({job for _kind, job in dispatched}) == len(dispatched)
+    with psycopg.connect(DSN) as db:
+        rows = db.execute(
+            """SELECT collection_kind FROM connection_collection_job
+               WHERE tenant_id = %s AND connection_id = %s""",
+            (local_tenant, connection_id),
+        ).fetchall()
+    assert {row[0] for row in rows} == expected_collection_kinds
+    # A newly constructed repository sees the queued jobs from the same tenant.
+    restarted = PostgresInventoryRepository(DSN)
+    assert restarted.connection_validation_job_state(local_tenant, connection_id) == "running"
+    assert (
+        restarted.connection_collection_status(local_tenant, connection_id, collection_kind=kind)[
+            "state"
+        ]
+        == "running"
+    )
+
+
+def test_gateway_governance_action_is_audited_once_and_tenant_scoped(repository) -> None:
+    _, repo = repository
+    marker = uuid.uuid4().hex
+    alpha = repo.resolve_tenant(f"org_GatewayAlpha{marker}")
+    beta = repo.resolve_tenant(f"org_GatewayBeta{marker}")
+    assert repo.lookup_tenant(f"org_GatewayAlpha{marker}") == alpha
+    assert repo.lookup_tenant(f"org_GatewayMissing{marker}") is None
+    repo.ingest(alpha, demo_batch(datetime.now(UTC)))
+    asset = str(repo.list_assets(alpha)[0]["id"])
+    key = f"action-{marker}"
+    values = {
+        "status": "approved",
+        "owner": "security",
+        "notes": "reviewed",
+        "actor": "user_GatewayAdmin",
+        "idempotency_key": key,
+    }
+    assert repo.set_governance_idempotent(beta, asset, **values) is None
+    first = repo.set_governance_idempotent(alpha, asset, **values)
+    assert first is not None and first["governance_status"] == "approved"
+    assert repo.set_governance_idempotent(alpha, asset, **values) == first
+    with pytest.raises(ValueError, match="idempotency key"):
+        repo.set_governance_idempotent(alpha, asset, **{**values, "status": "unwanted"})
+    with psycopg.connect(DSN) as connection:
+        audit = connection.execute(
+            """
+            SELECT actor_user_id, count(*) FROM gateway_governance_action
+            WHERE tenant_id = %s::uuid AND idempotency_key = %s
+            GROUP BY actor_user_id
+            """,
+            (alpha, key),
+        ).fetchone()
+    assert audit == ("user_GatewayAdmin", 1)
 
 
 def test_github_ci_import_resolves_tenant_repository_and_exact_observed_digest(
@@ -583,7 +1028,7 @@ def test_clerk_tenants_cannot_cross_read_or_mutate_evidence_and_jobs(repository)
         repo.list_active_connection_refs(limit=0)
     assert repo.get_connection(beta, connection_id) is None
     assert repo.connection_validation_job_state(beta, connection_id) == "idle"
-    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+    with pytest.raises(ValueError, match="no longer active"):
         repo.create_connection_validation_job(
             beta,
             connection_id,
@@ -825,7 +1270,7 @@ def test_entra_consent_state_and_collection_jobs_are_tenant_bound_and_durable(
     assert created is True
     assert duplicate_created is False
     assert duplicate["id"] == job["id"]
-    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+    with pytest.raises(ValueError, match="no longer active"):
         repo.create_connection_collection_job(
             other_tenant, connection_id, collection_kind="entra_ai"
         )
@@ -1544,7 +1989,8 @@ def test_activity_can_be_filtered_by_correlated_asset(repository) -> None:
 
 
 def test_runtime_detections_are_evidence_linked_and_idempotent(repository) -> None:
-    tenant, repo = repository
+    _, repo = repository
+    tenant = repo.resolve_tenant(f"org_RuntimeGateway{uuid.uuid4().hex}")
     now = datetime.now(UTC)
     application = AssetRef(
         AssetKind.AI_APPLICATION,
@@ -1662,6 +2108,70 @@ def test_runtime_detections_are_evidence_linked_and_idempotent(repository) -> No
     assert len(detail["activities"]) == 2
     assert detail["attributes"]["high_impact_scopes"] == ["Mail.ReadWrite"]
     assert detail["assets"][0]["natural_key"] == application.natural_key
+
+    detection_id = str(consent_row["id"])
+    proposal_values = {
+        "action_type": "preserve_and_investigate",
+        "target_asset_id": None,
+        "justification": "Investigate exact observed consent evidence",
+        "requested_by": "user_GatewayRequester",
+        "idempotency_key": "proposal-fixture-01",
+    }
+    proposal = repo.create_runtime_response_request_idempotent(
+        tenant, detection_id, **proposal_values
+    )
+    assert proposal is not None and proposal["state"] == "awaiting_approval"
+    assert (
+        repo.create_runtime_response_request_idempotent(tenant, detection_id, **proposal_values)
+        == proposal
+    )
+    with pytest.raises(ValueError, match="idempotency key"):
+        repo.create_runtime_response_request_idempotent(
+            tenant,
+            detection_id,
+            **{**proposal_values, "justification": "Different action"},
+        )
+    response_id = str(proposal["id"])
+    review_values = {
+        "decision": "approved",
+        "review_note": "Evidence independently verified",
+        "reviewed_by": "user_GatewayReviewer",
+        "idempotency_key": "review-fixture-01",
+    }
+    assert (
+        repo.review_runtime_response_request_idempotent(
+            tenant,
+            detection_id,
+            response_id,
+            **{**review_values, "reviewed_by": proposal_values["requested_by"]},
+        )
+        is None
+    )
+    review = repo.review_runtime_response_request_idempotent(
+        tenant, detection_id, response_id, **review_values
+    )
+    assert review is not None and review["state"] == "approved"
+    assert (
+        repo.review_runtime_response_request_idempotent(
+            tenant, detection_id, response_id, **review_values
+        )
+        == review
+    )
+    assert (
+        repo.review_runtime_response_request_idempotent(
+            str(uuid.uuid4()),
+            detection_id,
+            response_id,
+            **{**review_values, "idempotency_key": "cross-tenant-01"},
+        )
+        is None
+    )
+    with psycopg.connect(DSN) as connection:
+        audit_count = connection.execute(
+            "SELECT count(*) FROM gateway_runtime_response_action WHERE tenant_id = %s::uuid",
+            (tenant,),
+        ).fetchone()[0]
+    assert audit_count == 2
 
     second = repo.evaluate_runtime_detections(tenant)
     assert second["confirmed_detections"] == 2
@@ -2051,6 +2561,8 @@ metadata:
     repo.ingest(tenant, correlated)
 
     [deployment] = repo.code_to_cloud_deployments(tenant)
+    assert repo.code_to_cloud_deployments(tenant, limit=1) == [deployment]
+    assert repo.code_to_cloud_deployments(tenant, limit=1, offset=1) == []
     assert deployment["repository_natural_key"] == "github.com/example/denali-gcp"
     assert deployment["workload_natural_key"] == workload.natural_key
     assert deployment["workload_attributes"]["provider"] == "gcp"
@@ -2182,6 +2694,8 @@ new nodejs.NodejsFunction(this, 'AgentFn', {
 
     observations = repo.code_to_cloud_observations(tenant)
     assert len(observations) == 1
+    assert repo.code_to_cloud_observations(tenant, limit=1) == observations
+    assert repo.code_to_cloud_observations(tenant, limit=1, offset=1) == []
     assert observations[0]["repository_natural_key"] == "github.com/example/anna"
     assert observations[0]["source_state"] is None
     assert observations[0]["analysis_state"] == "complete"

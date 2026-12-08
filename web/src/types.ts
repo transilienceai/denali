@@ -97,7 +97,7 @@ export type ConnectionValidationResult = {
   region: string;
   state: "passed" | "failed" | "unknown" | "not_applicable";
   detail: string;
-  coverage_mode?: "automatic" | "selected";
+  coverage_mode?: "automatic" | "selected" | "selected-resource";
   observed_at?: string;
   discovered_regions?: string[];
   not_enabled_regions?: string[];
@@ -195,8 +195,22 @@ export type Connection = {
   display_name: string;
   lifecycle_state: "active" | "disabled";
   health_state: "unknown" | "healthy" | "partial" | "unhealthy" | "disabled";
+  management_source?: "platform" | "denali";
+  platform_availability?: "ready" | "disabled" | "needs_scope_grant" | "requires_shared_setup" | "unavailable" | "unknown" | "not_applicable";
+  platform_status_freshness?: "current" | "unavailable" | "not_applicable";
+  platform_last_checked_at?: string | null;
+  platform_status_reason?: string | null;
+  actions?: {
+    validate: boolean;
+    collect: boolean;
+    disconnect: boolean;
+    delete: boolean;
+    manage_shared: boolean;
+    review_scope: boolean;
+  };
   validation_state?: "idle" | "running";
   source_collection_state?: "idle" | "running";
+  source_collection_progress?: GitHubSourceCollectionProgress | null;
   last_source_collection?: GitHubSourceCollection | null;
   evidence_collection_state?: "idle" | "running";
   last_evidence_collection?: EntraEvidenceCollection | null;
@@ -219,6 +233,10 @@ export type Connection = {
         role_arn: string;
       }
     | {
+        type: "platform_shared_aws" | "platform_shared_gcp" | "platform_shared_google_workspace" | "platform_shared_azure" | "platform_shared_entra" | "platform_shared_azure_repos";
+        platform_connection_id: string;
+      }
+    | {
         type: "azure_multitenant_app";
         client_id: string;
         service_principal_id?: string;
@@ -231,6 +249,11 @@ export type Connection = {
         type: "gcp_service_account";
         principal_email: string;
         principal_unique_id?: string;
+      }
+    | {
+        type: "platform_shared_github";
+        platform_connection_id: string;
+        installation_id: number;
       }
     | {
         type: "github_app_installation";
@@ -253,13 +276,24 @@ export type Connection = {
     account_id?: string;
     partition?: "aws" | "aws-us-gov" | "aws-cn";
     deployment_region?: string;
-    coverage_mode?: "automatic" | "selected" | "selected-subscriptions" | "selected-projects" | "exact-installation-repositories" | "exact-azure-repositories" | "tenant-wide-admin-consent" | "domain-wide-delegation";
+    coverage_mode?: "automatic" | "selected" | "selected-resource" | "selected-subscriptions" | "selected-projects" | "exact-installation-repositories" | "exact-selected-repositories" | "exact-azure-repositories" | "tenant-wide-admin-consent" | "domain-wide-delegation";
+    selected_resource?: AwsSelectedResource;
     regions?: string[];
     role_name?: string;
     stack_scopes?: string[];
     tenant_id?: string;
     admin_email?: string;
     domain?: string;
+    customer_id?: string;
+    platform_binding?: {
+      target_id: string;
+      customer_id: string;
+      domain: string;
+      admin_email: string;
+      service_account: string;
+      oauth_client_id: string;
+      binding_revision: number;
+    };
     cloud?: "AzureCloud";
     subscriptions?: Array<{ id: string; name: string }>;
     projects?: Array<{ id: string; name: string; number: string }>;
@@ -271,7 +305,7 @@ export type Connection = {
     organization?: string;
     installer?: { id: number; login: string };
     onboarding?: {
-      method: "cloudformation_quick_create" | "azure_cloud_shell" | "azure_repos_entra_oauth" | "entra_admin_consent" | "gcp_cloud_shell" | "github_app_installation" | "google_workspace_domain_wide_delegation";
+      method: "cloudformation_quick_create" | "azure_cloud_shell" | "azure_repos_entra_oauth" | "entra_admin_consent" | "gcp_cloud_shell" | "github_app_installation" | "platform_shared_github" | "platform_shared_google_workspace" | "google_workspace_domain_wide_delegation";
       template_version?: string;
       template_sha256?: string;
       principal_arn?: string;
@@ -314,14 +348,37 @@ export type GitHubSourceCollectionRepository = {
 };
 
 export type GitHubSourceCollection = {
+  job_id?: string;
+  retained_repository_count?: number;
+  retry_repository_count?: number;
+  refreshed_repository_count?: number;
   connection_id: string;
   state: "complete" | "partial" | "failed";
   completed_at: string;
   repository_count: number;
+  completed_repository_count?: number;
   failed_count: number;
   partial_count: number;
   repositories: GitHubSourceCollectionRepository[];
   detail?: string;
+};
+
+// Active durable progress is separate from the last terminal collection result.
+// A saved checkpoint or provider cooldown never proves complete source coverage.
+export type GitHubSourceCollectionProgress = {
+  job_id?: string;
+  retained_repository_count?: number;
+  retry_repository_count?: number;
+  refreshed_repository_count?: number;
+  state: "running";
+  repository_count: number;
+  completed_repository_count: number;
+  failed_count: number;
+  partial_count: number;
+  repositories?: GitHubSourceCollectionRepository[];
+  resume_pending: boolean;
+  retry_after_seconds: number;
+  updated_at: string;
 };
 
 export type GcpDeploymentCollection = {
@@ -364,6 +421,10 @@ export type AwsDeploymentCollection = {
   region_count: number;
   failed_count: number;
   partial_count: number;
+  coverage_mode?: "selected-resource";
+  resource_coverage_state?: "complete" | "partial" | "failed";
+  resource_count?: number;
+  account_coverage?: "not_assessed";
   regions: Array<{
     region: string;
     state: "complete" | "partial" | "failed";
@@ -408,13 +469,21 @@ export type AwsCloudFormationLaunch = {
   validation_status: "started" | "already_running";
 };
 
+export type AwsSelectedResource = {
+  kind: "lambda_zip";
+  function_arn: string;
+  execution_role_arn: string;
+  expected_model_id: string;
+};
+
 export type AwsConnectionCreate = {
   provider: "aws";
   display_name: string;
   account_id: string;
   partition: "aws" | "aws-us-gov" | "aws-cn";
   deployment_region: string;
-  coverage_mode: "automatic" | "selected";
+  coverage_mode: "automatic" | "selected" | "selected-resource";
+  selected_resource?: AwsSelectedResource;
   regions: string[];
   declared_scopes: string[];
   role_name: string;
@@ -806,6 +875,9 @@ export type CodeToCloudCandidate = {
   service: string;
   construct_id: string;
   deployment_identifier: string;
+  resolution_state?: "literal" | "unknown" | "ambiguous";
+  unresolved_fields?: string[];
+  resolution_detail?: string;
   source_path: string;
   source_line: number;
   match_basis: string[];

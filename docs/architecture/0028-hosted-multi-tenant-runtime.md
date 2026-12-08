@@ -25,7 +25,11 @@ Clerk Organizations
   -> FastAPI JWT verification and active-organization resolution
 ```
 
-Vercel serves static frontend assets and proxies `/api/*` to the Modal origin. The browser attaches
+Vercel serves static frontend assets and proxies `/api/*` to the Modal origin. Its
+server-side rewrite adds an environment-specific Modal proxy credential. The
+Modal web function requires proxy authentication before requests reach FastAPI.
+This transport credential is separate from the Clerk session and cannot select
+an organization, establish membership or authorize a mutation. The browser attaches
 the current Clerk session token to every API request and does not know the Neon DSN, Clerk backend
 key, or provider integration secrets. Keeping the API same-origin gives the application one public
 domain for authenticated requests and provider callbacks.
@@ -46,7 +50,9 @@ Organization switching, and existing membership resources. Privileged member onb
 the same-origin API boundary instead of exposing the Clerk secret in Vercel:
 
 - `POST /v1/profile/organization/invitations/bulk` sends at most 50 normalized, unique invitations
-  and returns a per-address result so partial failure can be retried.
+  with a server-configured `DENALI_WEB_URL` invitation redirect and returns a per-address result
+  so partial failure can be retried. Clerk's shared Account Portal must not choose another
+  Transilience application as the invitation destination.
 - `POST /v1/profile/organization/users` creates a Clerk user and adds it to the active Organization.
   The initial password is accepted only as transient request material, forwarded to Clerk, and is
   never persisted, logged, or returned by the Denali API. If membership creation fails after user
@@ -72,6 +78,18 @@ Every tenant-owned repository method accepts the server-resolved Denali tenant U
 from request bodies, query parameters, routes, arbitrary headers, or the browser's selected state
 are untrusted and cannot select a tenant.
 
+The optional Platform results/MCP receiver is a separate internal API boundary, not
+a second database reader or browser API. It accepts only named, versioned Denali
+capabilities and short-lived Clerk M2M tokens from an exact gateway machine,
+bound to a verified user and Organization. Denali checks live Organization
+membership, resolves an existing tenant mapping without creating one, and
+requires an Organization admin plus an idempotency key for Denali-record writes.
+See [the capability gateway contract](../development/capability-gateway.md).
+Its metadata-only runtime-session export has explicit activity and byte limits.
+Evidence import submission also requires an expected-organization guard and
+explicit confirmation; the native durable job and gateway audit commit atomically,
+while the existing leased worker owns ingestion and evaluation.
+
 `/healthz`, API documentation, and the Entra and GitHub provider callbacks are public at
 the HTTP middleware layer. Callback authorization instead uses verified, expiring, one-time setup
 state. The stored state resolves both tenant and connection, so changing the browser's active
@@ -92,6 +110,14 @@ Connection validation is the reference durable-work implementation:
 All new hosted work that can outlive a request must follow this pattern: durable job row, idempotent
 claim, explicit lease/timeout, Modal worker receiving durable identifiers, database-backed status,
 sanitized terminal result, and safe retry/deduplication behavior.
+
+The hard Modal timeouts and default database leases share named constants in
+`denali.worker_limits`. Validation and collection use a 2400-second hard timeout with a
+2700-second lease; evidence imports use a 1200-second hard timeout with a 1500-second lease.
+The 300-second grace prevents stale-job replacement while the original container can still
+execute. A validation loop's shorter soft deadline cannot bound blocking provider calls and
+must not shorten its lease. Longer native/local validation deadlines retain a correspondingly
+longer lease.
 
 Microsoft Entra evidence, GitHub source, and AWS/Azure/GCP deployment collection all use
 `connection_collection_job` records and the dedicated Modal `collection_worker`. The API returns
@@ -149,12 +175,31 @@ not emit a custom `aud` claim. `CLERK_AUDIENCE` is therefore intentionally absen
 `denali-dev`; adding an application-specific audience would break other applications sharing that
 development instance.
 
-Vercel receives only:
+Vercel receives the following public configuration:
 
 | Variable | Purpose | Secret |
 | --- | --- | --- |
 | `VITE_CLERK_PUBLISHABLE_KEY` | Initialize Clerk in the browser | No |
 | `MODAL_API_ORIGIN` | Server-side rewrite target | No |
+| `VITE_POSTHOG_PROJECT_TOKEN` | Optional anonymous browser event ingestion | No; public project token |
+| `VITE_POSTHOG_HOST` | Optional PostHog ingestion origin | No |
+
+The approved server-only exception is `DENALI_MODAL_API_PROXY_KEY` and
+`DENALI_MODAL_API_PROXY_SECRET`. Vercel resolves these only in the outbound
+rewrite's `Modal-Key` and `Modal-Secret` request headers. They must never enter
+the Vite bundle, response headers, logs or the repository. Use a dedicated pair
+per environment, distinct from deployment API tokens and Denali's outbound
+Platform credential. The protected deployment environment has the matching pair
+only for transport smoke checks. See the
+[authenticated ingress runbook](../development/authenticated-modal-ingress.md).
+
+PostHog receives only sanitized browser usage metadata. Its random browser/session identifiers
+are not linked to Clerk users, Organizations, Denali tenants, or customer records. Page paths
+use a static allowlist with query strings and hashes removed; click text and attributes are
+masked. Person profiles, session replay, feature flags, surveys, and automatic error/performance
+capture are disabled. The [product analytics runbook](../development/product-analytics.md)
+documents configuration, acceptance, and the event boundary. This browser telemetry does not
+change the same-origin Denali API request path or backend secret ownership.
 
 Modal receives core backend configuration:
 
@@ -209,6 +254,14 @@ configuration because Modal resolves image/function declarations before runtime 
 attached. Every function mounts one core Secret and one environment-local provider Secret; keeping
 those resources stable is required for consistent local and remote Modal module evaluation. The
 provider Secret is mounted after the core Secret and must not repeat core Clerk or Neon keys.
+The shared-connections pilot also mounts one deployment-scoped configuration object for its
+public platform origin on every function, including workers that import the API module. That
+object remains present when unset, so the dependency count stays identical on remote import;
+the machine key remains in the core Secret. The production bridge is dark until its separate
+rollout configures both values. A server-side `DENALI_PLATFORM_ALLOWED_CLERK_ORG_IDS` allowlist
+in the core Secret defaults to no organizations even if the origin and key are present; the
+allowlist applies to browser routes, operator snapshots, and worker leases. Existing Denali
+provider connections and their execution paths remain unchanged.
 Production normally uses `custom-secret` plus `denali-github-provider`; the Shasta Workspace pilot
 function additionally mounts a fixed-name `shasta-denali-bridge` for its per-source signing key and
 bindings, while retaining the provider Secret's Google Workspace operator identity. The fixed name
@@ -219,6 +272,29 @@ function is not configured for collection in development.
 
 Local Compose mode remains supported for development with one configured tenant and no Clerk
 authorization. Local mode is not a production topology and must not weaken hosted defaults.
+
+### Fixed workspace ownership after migration cancellation
+
+The proposed move to `transilience-dev` was cancelled on 2 December 2026. Both
+hosted environments remain in `transilience`; the public routing manifest and
+normal release tooling reject any other workspace. The dedicated handoff
+workflow and its write-capable operator entrypoints are retired. See the
+[cancellation record](../development/modal-workspace-migration.md).
+
+Normal releases authenticate the actual source workspace, require one deployed
+source App, verify its reviewed revision/history and protected database identity,
+and retain same-origin callbacks, Clerk authorization and Modal proxy
+authentication. They require only source credentials. Production remains active;
+development currently remains standby and defaults to standby if its protected
+mode configuration is missing. The main cleanup PR does not push or activate
+`dev`; a subsequent reviewed standby promotion updates its release guards
+without activating development work.
+
+Deployment-local read-only/standby fences and explicit database pins remain
+useful safeguards. Private source identity/readiness diagnostics remain bounded
+and read-only. Destination transfer, handoff diagnostics and job-expiry functions
+are removed; no connection, provider permission, job or evidence is changed by
+cancellation. Existing CLI/MCP and Platform receiver routing remain unchanged.
 
 ## Observability and acceptance
 
@@ -236,7 +312,9 @@ are separate acceptance planes; one cannot stand in for the other.
 
 ## Consequences
 
-- Vercel is replaceable static delivery and routing, not a trusted backend or secret store.
+- Vercel is replaceable static delivery and routing. It holds only the dedicated
+  Modal ingress credential in addition to public configuration. FastAPI remains
+  the application authorization boundary and owns all customer data access.
 - Modal API containers may scale or restart without losing authoritative state.
 - Clerk Organization switching changes the server-resolved tenant without changing domain keys.
 - Neon stays compatible with the existing PostgreSQL repository and transaction semantics.

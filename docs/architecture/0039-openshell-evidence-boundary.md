@@ -1,4 +1,4 @@
-# ADR 0038: OpenShell evidence ingestion is explicit, metadata-only, and loss-aware
+# ADR 0039: OpenShell evidence ingestion is explicit, metadata-only, and loss-aware
 
 ## Status
 

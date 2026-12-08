@@ -1,4 +1,4 @@
-# ADR 0039: Cross-system runtime detections require exact joins and explicit authority
+# ADR 0040: Cross-system runtime detections require exact joins and explicit authority
 
 ## Status
 

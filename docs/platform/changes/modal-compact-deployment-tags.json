@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "product": "denali",
+  "change": "no_external_change",
+  "reason": "Use one compact Modal deployment-tag codec for normal development/production releases, workspace handoff dispatch/recovery and strict standby history proof. Every mode retains the full reviewed commit SHA within Modal's 50-character deployment-tag limit. Existing ownership, ancestry, database and runtime fences remain unchanged. No public capability, authorization scope, browser behavior, provider grant, saved connection, CLI/MCP contract or Platform adapter changes.",
+  "capabilities": [],
+  "contract_files": [],
+  "documentation_files": [],
+  "test_files": [],
+  "cli": {
+    "impact": "none",
+    "reason": "Deployment tags are private release metadata. No product CLI/MCP command, login scope or public capability changes."
+  },
+  "gateway": {
+    "impact": "none",
+    "reason": "Tag creation and proof parsing do not change gateway receivers or Platform adapter contracts."
+  }
+}
