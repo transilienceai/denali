@@ -12,11 +12,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from denali.connections.azure import AZURE_SCOPE_AGENT_RUNTIME_ACTIVITY, AZURE_SCOPES
+from denali.connections.azure import AZURE_DEFAULT_SCOPES, AZURE_SCOPE_AGENT_RUNTIME_ACTIVITY
 from denali.connections.entra import ENTRA_SCOPES
 from denali.integrations.shared_connections_client import SharedConnectionsClient
 
-SHARED_AZURE_SCOPES = tuple(AZURE_SCOPES)
+SHARED_AZURE_SCOPES = tuple(AZURE_DEFAULT_SCOPES)
 RESOURCE_SCOPES = {
     "microsoft.cognitiveservices/accounts": "azure.ai_services",
     "microsoft.search/searchservices": "azure.ai_services",
