@@ -1,4 +1,5 @@
 name: Deploy Modal development
+run-name: Deploy Denali development ${{ github.sha }}
 
 on:
   push:
@@ -15,7 +16,7 @@ permissions:
 
 concurrency:
   group: denali-modal-development
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   TARGET_SHA: ${{ github.event_name == 'workflow_dispatch' && inputs.expected_sha || github.sha }}
@@ -75,8 +76,21 @@ jobs:
       name: denali-dev
       url: https://denali-dev.transilience.cloud
     env:
+      # Workspace migration was cancelled; normal releases have one fixed owner.
+      DENALI_DEPLOYMENT_WORKSPACE: transilience
+      DENALI_DEPLOYMENT_EXECUTION_MODE: ${{ vars.DENALI_DEVELOPMENT_EXECUTION_MODE || 'standby' }}
+      DENALI_DEPLOYMENT_DATABASE_FINGERPRINT: ${{ vars.DENALI_ACTIVE_DATABASE_FINGERPRINT || '' }}
       MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
       MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+      # Dedicated web-function transport credentials, separate from deployment tokens.
+      DENALI_MODAL_API_PROXY_KEY: ${{ secrets.DENALI_MODAL_API_PROXY_KEY }}
+      DENALI_MODAL_API_PROXY_SECRET: ${{ secrets.DENALI_MODAL_API_PROXY_SECRET }}
+      DENALI_ENABLE_SHARED_JIRA_READS: ${{ vars.DENALI_ENABLE_SHARED_JIRA_READS || 'false' }}
+      DENALI_PLATFORM_GOOGLE_WORKSPACE_ENABLED: ${{ vars.DENALI_PLATFORM_GOOGLE_WORKSPACE_ENABLED }}
+      DENALI_NATIVE_CONNECTION_SETTINGS_PUBLISH_ENABLED: ${{ vars.DENALI_NATIVE_CONNECTION_SETTINGS_PUBLISH_ENABLED || 'false' }}
+      DENALI_NATIVE_CONNECTION_SETTINGS_SOURCE: ${{ vars.DENALI_NATIVE_CONNECTION_SETTINGS_SOURCE || 'database' }}
+      DENALI_NATIVE_CONNECTION_SETTINGS_ALLOWED_CLERK_ORG_IDS: ${{ vars.DENALI_NATIVE_CONNECTION_SETTINGS_ALLOWED_CLERK_ORG_IDS }}
+      DENALI_NATIVE_CONNECTION_SETTINGS_ALLOWED_CONNECTION_IDS: ${{ vars.DENALI_NATIVE_CONNECTION_SETTINGS_ALLOWED_CONNECTION_IDS }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -85,6 +99,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      # The guarded helper bootstraps local src imports; Denali dependencies install in its image.
       - run: python -m pip install 'modal>=1.1,<2'
       - name: Deploy the verified development revision
         run: scripts/deploy_modal_dev.sh

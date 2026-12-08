@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "product": "denali",
+  "change": "no_external_change",
+  "reason": "Add protected migration-only terminal expiry of a server-derived bounded manifest of hard-expired running AWS runtime jobs after exact source draining and zero-input proof. Private SDK functions preserve every job field except the four existing terminal-expiry fields, use exact claim CAS and tenant/connection joins, and reconcile ambiguous writes without retries. No browser route, saved connection, provider permission, evidence, public capability, login scope, Platform receiver or CLI/MCP contract changes.",
+  "capabilities": [],
+  "contract_files": [],
+  "documentation_files": [],
+  "test_files": [],
+  "cli": {
+    "impact": "none",
+    "reason": "Private protected operator maintenance is intentionally not a CLI/MCP product operation; consumer migration remains deferred."
+  },
+  "gateway": {
+    "impact": "none",
+    "reason": "Existing Platform adapters, receivers, tenancy and provider contracts remain unchanged."
+  }
+}
