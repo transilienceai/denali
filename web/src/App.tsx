@@ -97,6 +97,7 @@ import {
   type Page,
 } from "./navigation";
 import { applicableDetectionEvaluations, inventoryEvidenceSummary } from "./presentation";
+import { buildRuntimeInvestigationPacket } from "./runtimeInvestigation";
 import { applyTheme, currentTheme, nextTheme, type Theme } from "./theme";
 import type { DeploymentMode } from "./deploymentStatus";
 import { WorkspaceUpdateNotice } from "./WorkspaceUpdateNotice";
@@ -147,7 +148,7 @@ type DetailTab = "overview" | "relationships" | "evidence";
 type FindingDetailTab = "overview" | "evidence" | "history";
 type IssueDetailTab = "overview" | "path" | "evidence";
 type VulnerabilityDetailTab = "overview" | "evidence" | "sources";
-type DetectionDetailTab = "overview" | "evidence";
+type DetectionDetailTab = "overview" | "investigation" | "evidence";
 type ConnectionProvider = Connection["provider"];
 type FilterNavigation = {
   values: Readonly<Record<string, string>>;
@@ -828,6 +829,7 @@ function App({ canWrite = true, accountControls, profilePage, deploymentMode = n
       {selectedDetectionId && (
         <RuntimeDetectionDrawer
           detectionId={selectedDetectionId}
+          evaluations={detectionEvaluations}
           tab={(navigation.drawer?.tab ?? "overview") as DetectionDetailTab}
           onTab={setDrawerTab}
           onClose={closeDrawer}
@@ -2712,7 +2714,7 @@ function RuntimeDetectionRow({ item, onClick }: { item: RuntimeDetection; onClic
   </button>;
 }
 
-function RuntimeDetectionDrawer({ detectionId, tab, onTab, onClose, onOpenActivity, onOpenAsset, canWrite }: { detectionId: string; tab: DetectionDetailTab; onTab: (tab: string) => void; onClose: () => void; onOpenActivity: (id: string) => void; onOpenAsset: (id: string) => void; canWrite: boolean }) {
+function RuntimeDetectionDrawer({ detectionId, evaluations, tab, onTab, onClose, onOpenActivity, onOpenAsset, canWrite }: { detectionId: string; evaluations: RuntimeDetectionEvaluation[]; tab: DetectionDetailTab; onTab: (tab: string) => void; onClose: () => void; onOpenActivity: (id: string) => void; onOpenAsset: (id: string) => void; canWrite: boolean }) {
   const [detail, setDetail] = useState<RuntimeDetectionDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const loadDetail = useCallback(() => {
@@ -2724,8 +2726,8 @@ function RuntimeDetectionDrawer({ detectionId, tab, onTab, onClose, onOpenActivi
     {!detail && !error ? <LoadingState compact /> : error ? <ErrorState message={error} subject="runtime detection" /> : detail && <>
       <div className="drawer-header detection-drawer-header"><button className="drawer-close" onClick={onClose}><X /></button><span className="asset-icon large coral"><Gauge /></span><div><span>BEHAVIOR DETECTION</span><h2>{detail.title}</h2><p>{detail.rule_uid}</p></div><span className={`severity-badge ${detail.severity}`}>{titleCase(detail.severity)}</span></div>
       <div className="finding-summary-strip"><span className={`finding-state ${detail.state}`}>{titleCase(detail.state)}</span><span><strong>{Math.round(detail.confidence * 100)}%</strong> evidence confidence</span><span><strong>{detail.activities.length}</strong> activities</span><span><strong>{detail.assets.length}</strong> exact assets</span><span>Last seen <strong>{formatTime(detail.last_seen_at)}</strong></span></div>
-      <div className="drawer-tabs">{(["overview", "evidence"] as const).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => onTab(item)}>{titleCase(item)}{item === "evidence" && <small>{detail.activities.length + detail.assets.length}</small>}</button>)}</div>
-      <div className="drawer-content">{tab === "overview" ? <RuntimeDetectionOverview detail={detail} onOpenAsset={onOpenAsset} canWrite={canWrite} onChanged={loadDetail} /> : <RuntimeDetectionEvidence detail={detail} onOpenActivity={onOpenActivity} onOpenAsset={onOpenAsset} />}</div>
+      <div className="drawer-tabs">{(["overview", "investigation", "evidence"] as const).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => onTab(item)}>{titleCase(item)}{item === "evidence" && <small>{detail.activities.length + detail.assets.length}</small>}</button>)}</div>
+      <div className="drawer-content">{tab === "overview" ? <RuntimeDetectionOverview detail={detail} onOpenAsset={onOpenAsset} canWrite={canWrite} onChanged={loadDetail} /> : tab === "investigation" ? <RuntimeDetectionInvestigation detail={detail} evaluation={evaluations.find((item) => item.rule_uid === detail.rule_uid) ?? null} onOpenActivity={onOpenActivity} onOpenAsset={onOpenAsset} /> : <RuntimeDetectionEvidence detail={detail} onOpenActivity={onOpenActivity} onOpenAsset={onOpenAsset} />}</div>
     </>}
   </aside></div>;
 }
@@ -2777,6 +2779,56 @@ function RuntimeResponsePanel({ detail, canWrite, onChanged }: { detail: Runtime
     {error && <p className="runtime-response-error">{error}</p>}
     <div className="runtime-response-list">{detail.responses.map((response) => <div key={response.id}><span><strong>{titleCase(response.action_type)}</strong><small>{response.target_name ?? "Detection-wide"} · requested {formatTime(response.requested_at)}</small><p>{response.justification}</p></span><span className={`finding-state ${response.state}`}>{titleCase(response.state)}</span>{canWrite && response.state === "awaiting_approval" && <span className="runtime-response-actions"><button disabled={busy} onClick={() => review(response.id, "rejected")}>Reject</button><button disabled={busy} onClick={() => review(response.id, "approved")}>Approve</button></span>}</div>)}{detail.responses.length === 0 && <p className="finding-copy">No response has been proposed. Investigate the evidence before requesting an action.</p>}</div>
   </div></DetailSection>;
+}
+
+function RuntimeDetectionInvestigation({ detail, evaluation, onOpenActivity, onOpenAsset }: { detail: RuntimeDetectionDetail; evaluation: RuntimeDetectionEvaluation | null; onOpenActivity: (id: string) => void; onOpenAsset: (id: string) => void }) {
+  const packet = useMemo(() => buildRuntimeInvestigationPacket(detail, evaluation, new Date().toISOString()), [detail, evaluation]);
+  const authorityLabel = packet.authority.state === "complete" ? "Complete" : packet.authority.state === "not_supported" ? "Not supported" : titleCase(packet.authority.state);
+
+  function downloadPacket() {
+    const exportedPacket = buildRuntimeInvestigationPacket(detail, evaluation, new Date().toISOString());
+    const blob = new Blob([`${JSON.stringify(exportedPacket, null, 2)}\n`], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `denali-investigation-${detail.id}.json`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  }
+
+  return <div className="detail-stack investigation-workbench">
+    <div className={`investigation-hero ${packet.authority.state}`}>
+      <span className="investigation-hero-icon">{packet.authority.state === "complete" ? <ShieldCheck /> : <CircleAlert />}</span>
+      <div><span>DECISION AUTHORITY</span><strong>{authorityLabel} rule evaluation</strong><p>{packet.authority.detail ?? "The rule evaluated its required evidence without a recorded coverage limitation."}</p></div>
+      <button className="secondary-action investigation-export" onClick={downloadPacket}><Download />Export packet</button>
+    </div>
+
+    <div className="investigation-metric-grid">
+      <div className="investigation-metric"><span className={`investigation-metric-icon ${packet.authority.state}`}><ShieldCheck /></span><div><small>Rule authority</small><strong>{authorityLabel}</strong><em>{packet.authority.evaluated_at ? formatTime(packet.authority.evaluated_at) : "No evaluation record"}</em></div></div>
+      <div className="investigation-metric"><span className="investigation-metric-icon identity"><Fingerprint /></span><div><small>Exact identities</small><strong>{packet.assets.length}</strong><em>{packet.assets.length === 1 ? "linked inventory key" : "linked inventory keys"}</em></div></div>
+      <div className="investigation-metric"><span className="investigation-metric-icon evidence"><Activity /></span><div><small>Evidence chain</small><strong>{packet.activities.length}</strong><em>{packet.activities.length === 1 ? "runtime observation" : "runtime observations"}</em></div></div>
+      <div className="investigation-metric"><span className="investigation-metric-icon response"><ShieldCheck /></span><div><small>Response boundary</small><strong>Manual</strong><em>Separate approval required</em></div></div>
+    </div>
+
+    <DetailSection title="Evidence decision path"><div className="investigation-chain">
+      <div><span className="asset-icon violet"><Activity /></span><small>Observed behavior</small><strong>{packet.activities.length} immutable runtime {packet.activities.length === 1 ? "event" : "events"}</strong><code>{packet.activities[0]?.evidence.locator ?? "No linked runtime locator"}</code></div>
+      <ChevronRight />
+      <div><span className="asset-icon coral"><Gauge /></span><small>Evaluated rule</small><strong>{detail.rule_uid}</strong><code>{authorityLabel} authority · {packet.authority.incomplete_candidates} incomplete</code></div>
+      <ChevronRight />
+      <div><span className="asset-icon teal"><Fingerprint /></span><small>Affected identity</small><strong>{packet.assets.length ? `${packet.assets.length} exact inventory ${packet.assets.length === 1 ? "asset" : "assets"}` : "Unresolved"}</strong><code>{packet.assets[0]?.natural_key ?? "No exact inventory key"}</code></div>
+    </div></DetailSection>
+
+    <DetailSection title="Coverage and interpretation limits"><div className="investigation-constraints">{packet.constraints.map((constraint, index) => <div key={constraint} className={index === 0 && packet.authority.state === "complete" && packet.authority.incomplete_candidates === 0 && detail.activities.length > 0 && detail.assets.length > 0 ? "advisory" : "attention"}>{index === 0 && packet.authority.state === "complete" && packet.authority.incomplete_candidates === 0 && detail.activities.length > 0 && detail.assets.length > 0 ? <CircleCheck /> : <CircleAlert />}<span>{constraint}</span></div>)}</div></DetailSection>
+
+    <DetailSection title="Exact inventory identities"><div className="investigation-identities">{detail.assets.map((asset) => <button key={asset.id} onClick={() => onOpenAsset(asset.id)}><span className={`asset-icon ${meta(asset.kind).color}`}>{(() => { const Icon = meta(asset.kind).icon; return <Icon />; })()}</span><span><small>{titleCase(asset.role)} · {titleCase(asset.assertion_type)}</small><strong>{asset.display_name}</strong><code>{asset.natural_key}</code></span><span><em>{Math.round(asset.confidence * 100)}%</em><small>{asset.evidence.source_type}</small></span><ChevronRight /></button>)}{detail.assets.length === 0 && <p>No exact inventory identity is linked to this detection.</p>}</div></DetailSection>
+
+    <DetailSection title="Investigation chronology"><div className="investigation-timeline">{packet.chronology.map((item) => {
+      const body = <><span className={`investigation-timeline-icon ${item.kind}`}>{item.kind === "activity" ? <Activity /> : item.kind === "response" ? <ShieldCheck /> : item.kind === "evaluation" ? <Gauge /> : <CircleAlert />}</span><span><small>{formatTime(item.occurred_at)} · {titleCase(item.kind)}</small><strong>{item.title}</strong><p>{item.detail}</p>{item.source_locator && <code>{item.source_locator}</code>}</span><em>{titleCase(item.outcome)}</em></>;
+      return item.kind === "activity" ? <button key={item.id} onClick={() => onOpenActivity(item.id.replace("activity:", ""))}>{body}<ChevronRight /></button> : <div key={item.id}>{body}</div>;
+    })}</div></DetailSection>
+
+    <div className="investigation-response-boundary"><ShieldCheck /><span><strong>Human authorization remains the control point</strong><p>The packet can support triage and review. It cannot approve a response, execute a provider action, or establish malicious intent.</p></span><em>{detail.responses.filter((response) => response.state === "awaiting_approval").length} awaiting approval</em></div>
+  </div>;
 }
 
 function RuntimeDetectionEvidence({ detail, onOpenActivity, onOpenAsset }: { detail: RuntimeDetectionDetail; onOpenActivity: (id: string) => void; onOpenAsset: (id: string) => void }) {

@@ -84,6 +84,11 @@ test("invalid overlay parameters are removed or normalized", () => {
   );
   assert.deepEqual(drawerTabs("finding"), ["overview", "evidence", "history"]);
   assert.deepEqual(drawerTabs("session"), ["overview"]);
+  assert.deepEqual(drawerTabs("detection"), ["overview", "investigation", "evidence"]);
+  assert.deepEqual(
+    navigationFromUrl("https://denali.test/detections?drawer=detection&id=d-1&tab=investigation").drawer,
+    { kind: "detection", id: "d-1", tab: "investigation" },
+  );
 });
 
 test("provider callbacks always return to the selected connection", () => {
