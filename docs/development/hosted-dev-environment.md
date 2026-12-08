@@ -74,6 +74,13 @@ Clerk development users and Organizations are separate from production. A succes
 login does not create the same user, Organization, membership, or Denali tenant mapping in
 development.
 
+Denali-generated Organization invitations include the environment's `DENALI_WEB_URL` as Clerk's
+`redirect_url`; Denali's sign-in form also returns to the Denali origin. Keep that URL on the
+correct development or production domain. Invitation links sent before this behavior was
+deployed retain their old destination. Revoke and resend those invitations from Denali's Members
+tab. For accounts created directly with a password, give the user the matching Denali URL as the
+sign-in entrypoint; the shared Clerk Account Portal is not a Denali-specific login URL.
+
 ## Modal development contract
 
 The `denali-dev` core Secret contains the development Clerk backend configuration and isolated

@@ -106,7 +106,12 @@ function HostedDenali() {
 }
 
 const application = publishableKey ? (
-  <ClerkProvider publishableKey={publishableKey}>
+  <ClerkProvider
+    publishableKey={publishableKey}
+    signInUrl="/"
+    signInForceRedirectUrl="/"
+    signUpForceRedirectUrl="/"
+  >
     <Show when="signed-out"><div className="auth-shell"><SignIn /></div></Show>
     <Show when="signed-in"><HostedDenali /></Show>
   </ClerkProvider>

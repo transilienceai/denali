@@ -50,7 +50,9 @@ Organization switching, and existing membership resources. Privileged member onb
 the same-origin API boundary instead of exposing the Clerk secret in Vercel:
 
 - `POST /v1/profile/organization/invitations/bulk` sends at most 50 normalized, unique invitations
-  and returns a per-address result so partial failure can be retried.
+  with a server-configured `DENALI_WEB_URL` invitation redirect and returns a per-address result
+  so partial failure can be retried. Clerk's shared Account Portal must not choose another
+  Transilience application as the invitation destination.
 - `POST /v1/profile/organization/users` creates a Clerk user and adds it to the active Organization.
   The initial password is accepted only as transient request material, forwarded to Clerk, and is
   never persisted, logged, or returned by the Denali API. If membership creation fails after user

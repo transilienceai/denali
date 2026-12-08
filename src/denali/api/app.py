@@ -17,7 +17,7 @@ from pathlib import Path
 from threading import Lock
 from time import monotonic, sleep
 from typing import Annotated, Any, Literal, Protocol
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from uuid import UUID, uuid4
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
@@ -2433,6 +2433,7 @@ def create_app(
         _context(request)
         identity, clerk_admin = _clerk_admin_context(request)
         emails = _normalized_emails(invitation.emails)
+        redirect_url = _clerk_invitation_redirect_url()
         results: list[dict[str, Any]] = []
         for email in emails:
             try:
@@ -2441,6 +2442,7 @@ def create_app(
                     inviter_user_id=identity.user_id,
                     email=email,
                     role=invitation.role,
+                    redirect_url=redirect_url,
                 )
                 results.append({"email": email, "status": "sent", "invitation_id": invitation_id})
             except ClerkAdminError:
@@ -7290,6 +7292,32 @@ def _clerk_admin_context(
             status_code=503, detail="Clerk organization administration is unavailable"
         )
     return identity, clerk_admin
+
+
+def _clerk_invitation_redirect_url() -> str:
+    """Use the server-owned Denali origin, never the caller's Host or Origin header."""
+    configured = os.environ.get("DENALI_WEB_URL", "").strip().rstrip("/")
+    try:
+        url = urlsplit(configured)
+        hostname, port = url.hostname, url.port
+    except ValueError:
+        raise HTTPException(
+            status_code=503, detail="Denali invitation URL is not configured"
+        ) from None
+    local_http = url.scheme == "http" and hostname in {"localhost", "127.0.0.1"}
+    if (
+        not configured
+        or (url.scheme != "https" and not local_http)
+        or hostname is None
+        or port == 0
+        or url.username is not None
+        or url.password is not None
+        or url.path
+        or url.query
+        or url.fragment
+    ):
+        raise HTTPException(status_code=503, detail="Denali invitation URL is not configured")
+    return configured
 
 
 def _normalized_emails(values: list[str]) -> list[str]:
