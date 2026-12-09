@@ -11,6 +11,7 @@ export type Page =
   | "codeToCloud"
   | "runtime"
   | "detections"
+  | "investigations"
   | "sources"
   | "profile";
 
@@ -21,7 +22,8 @@ export type DrawerKind =
   | "issue"
   | "activity"
   | "session"
-  | "detection";
+  | "detection"
+  | "investigation";
 
 export interface NavigationLocation {
   page: Page;
@@ -58,6 +60,7 @@ export const PAGE_PATHS: Record<Page, string> = {
   codeToCloud: "/code-to-cloud",
   runtime: "/runtime-activity",
   detections: "/detections",
+  investigations: "/investigations",
   sources: "/sources",
   profile: "/profile",
 };
@@ -74,6 +77,7 @@ const DRAWER_TABS: Record<DrawerKind, readonly string[]> = {
   activity: ["overview", "evidence"],
   session: ["overview"],
   detection: ["overview", "investigation", "evidence"],
+  investigation: ["overview", "detections", "history"],
 };
 
 const DRAWER_KINDS = new Set<DrawerKind>(Object.keys(DRAWER_TABS) as DrawerKind[]);
