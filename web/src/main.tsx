@@ -13,13 +13,16 @@ import { createRoot } from "react-dom/client";
 import App from "./App";
 import { sanitizeAnalyticsEvent } from "./analytics";
 import { api, configureApiTokenProvider, type DenaliContext } from "./api";
+import { clerkForceRedirect } from "./clerkRedirects";
 import { deploymentModeFromHealth, workspaceInitializationIssue, type DeploymentMode, type WorkspaceInitializationIssue } from "./deploymentStatus";
 import ProfilePage from "./ProfilePage";
+import WorkspaceChooser from "./WorkspaceChooser";
 import { posthogConfig } from "./posthog";
 import "./styles.css";
 import { initializeTheme } from "./theme";
 
 const publishableKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY?.trim();
+const forceRedirect = clerkForceRedirect(window.location.search);
 initializeTheme();
 
 const projectToken = import.meta.env.VITE_POSTHOG_PROJECT_TOKEN?.trim();
@@ -86,9 +89,7 @@ function HostedDenali() {
   }, [isLoaded, isSignedIn, orgId, accessVersion]);
 
   if (!isLoaded) return <div className="auth-shell"><div className="auth-status">Loading Denali…</div></div>;
-  if (!orgId) {
-    return <div className="auth-shell"><div className="auth-card"><h1>Select a workspace</h1><p>Denali requires an active Clerk organization.</p><OrganizationSwitcher hidePersonal organizationProfileMode="navigation" organizationProfileUrl="/profile" /></div></div>;
-  }
+  if (!orgId) return <WorkspaceChooser />;
   if (error) return <div className="auth-shell"><div className="auth-card" role={error.maintenance ? "status" : undefined}><h1>{error.title}</h1><p>{error.message}</p>{error.maintenance && <button className="primary-action" onClick={refreshAccess}>Try again</button>}<OrganizationSwitcher hidePersonal organizationProfileMode="navigation" organizationProfileUrl="/profile" /><UserButton userProfileMode="navigation" userProfileUrl="/profile" /></div></div>;
   if (!context || context.organization_id !== orgId) return <div className="auth-shell"><div className="auth-status">Authorizing workspace…</div></div>;
 
@@ -109,8 +110,17 @@ const application = publishableKey ? (
   <ClerkProvider
     publishableKey={publishableKey}
     signInUrl="/"
-    signInForceRedirectUrl="/"
-    signUpForceRedirectUrl="/"
+    signInForceRedirectUrl={forceRedirect}
+    signUpForceRedirectUrl={forceRedirect}
+    signInFallbackRedirectUrl="/"
+    signUpFallbackRedirectUrl="/"
+    appearance={{ variables: {
+      colorPrimary: "#895bf7",
+      colorForeground: "var(--color-role-text-content-heading)",
+      colorMutedForeground: "var(--color-role-text-content-muted)",
+      colorBackground: "var(--color-role-surface-container-default)",
+      colorBorder: "var(--color-role-border-subtle)",
+    } }}
   >
     <Show when="signed-out"><div className="auth-shell"><SignIn /></div></Show>
     <Show when="signed-in"><HostedDenali /></Show>
