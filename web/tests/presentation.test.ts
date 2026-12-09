@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   applicableDetectionEvaluations,
+  detectionEvaluationStateLabel,
+  detectionEvaluationSummary,
   inventoryEvidenceSummary,
+  runtimeDetectionScope,
 } from "../src/presentation.ts";
 import type {
   Coverage,
@@ -65,6 +68,40 @@ test("OpenShell rules require OpenShell coverage or a retained detection", () =>
     applicableDetectionEvaluations([openshellEvaluation], detections, []),
     [openshellEvaluation],
   );
+});
+
+test("detection evaluation wording separates rule authority from a clean result", () => {
+  const complete = { ...awsEvaluation, state: "complete" as const };
+  assert.equal(
+    detectionEvaluationSummary(complete),
+    "No detections crossed this rule in the fully covered evidence.",
+  );
+  assert.equal(detectionEvaluationStateLabel(complete.state), "Evidence complete");
+
+  const partial = {
+    ...awsEvaluation,
+    state: "partial" as const,
+    incomplete_candidates: 2,
+  };
+  assert.match(detectionEvaluationSummary(partial), /2 candidates lacked/);
+  assert.match(detectionEvaluationSummary(partial), /clean result cannot be claimed/);
+  assert.equal(detectionEvaluationStateLabel(partial.state), "Evidence partial");
+
+  assert.match(detectionEvaluationSummary(entraEvaluation), /evidence is missing/);
+  assert.equal(detectionEvaluationStateLabel(entraEvaluation.state), "Evidence missing");
+});
+
+test("runtime detection scope exposes exact identity behind repeated display names", () => {
+  const detection = {
+    attributes: {
+      model_natural_key: "aws:bedrock:model:global.anthropic.claude-sonnet-4-6",
+    },
+  } as RuntimeDetection;
+  assert.equal(
+    runtimeDetectionScope(detection),
+    "Model identity · aws:bedrock:model:global.anthropic.claude-sonnet-4-6",
+  );
+  assert.equal(runtimeDetectionScope({ attributes: {} } as RuntimeDetection), null);
 });
 
 test("inventory evidence wording does not present source declarations as verified runtime", () => {
