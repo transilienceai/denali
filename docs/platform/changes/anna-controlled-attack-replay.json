@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "product": "denali",
+  "change": "add",
+  "reason": "Add an explicitly synthetic, local/development-only operator replay that generates bounded metadata-only OpenShell evidence and uses the existing repository and detection engine. The browser also refreshes existing authorized detection reads while that page is visible. No provider call, production target, new API route, gateway receiver or provider-write authority is added.",
+  "capabilities": [
+    {
+      "name": "anna_attack_replay",
+      "kind": "not_externally_exposed",
+      "scopes": []
+    }
+  ],
+  "contract_files": [
+    "docs/development/capability-surface.json"
+  ],
+  "documentation_files": [
+    "docs/product/anna-controlled-attack-replay.md"
+  ],
+  "test_files": [
+    "tests/test_demo_attack_replay.py"
+  ],
+  "cli": {
+    "impact": "generic_tools",
+    "reason": "The distribution adds denali-demo-attack-replay as an operator demo command with explicit non-production and write opt-in guards."
+  },
+  "gateway": {
+    "impact": "none",
+    "reason": "No Platform adapter, MCP schema or receiver changes; replay ingestion is a direct non-production operator workflow."
+  }
+}
