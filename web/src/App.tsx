@@ -99,7 +99,13 @@ import {
   type NavigationLocation,
   type Page,
 } from "./navigation";
-import { applicableDetectionEvaluations, inventoryEvidenceSummary } from "./presentation";
+import {
+  applicableDetectionEvaluations,
+  detectionEvaluationStateLabel,
+  detectionEvaluationSummary,
+  inventoryEvidenceSummary,
+  runtimeDetectionScope,
+} from "./presentation";
 import {
   activeInvestigationForDetection,
   availableSupportingDetections,
@@ -2721,10 +2727,11 @@ function RuntimeDetectionsPage({
       <RuntimeMetric icon={Gauge} tone="total" label="Open detections" value={evaluated ? summary.by_state.open ?? 0 : "N/A"} detail={evaluated ? "evaluated conclusions" : "no applicable evaluation"} />
       <RuntimeMetric icon={CircleAlert} tone="failures" label="High severity" value={evaluated ? summary.open_by_severity.high ?? 0 : "N/A"} detail={evaluated ? "open detections" : "not evaluated"} />
       <RuntimeMetric icon={Activity} tone="recent" label="Medium severity" value={evaluated ? summary.open_by_severity.medium ?? 0 : "N/A"} detail={evaluated ? "open detections" : "not evaluated"} />
-      <RuntimeMetric icon={ShieldCheck} tone="providers" label="Applicable rule coverage" value={applicableEvaluations.length === 0 ? "N/A" : complete} detail={applicableEvaluations.length === 0 ? "No rules apply to collected sources" : `of ${applicableEvaluations.length} rule evaluations complete`} />
+      <RuntimeMetric icon={ShieldCheck} tone="providers" label="Rules with complete evidence" value={applicableEvaluations.length === 0 ? "N/A" : complete} detail={applicableEvaluations.length === 0 ? "No rules apply to collected sources" : `${complete} of ${applicableEvaluations.length} can support a clean result`} />
     </section>
+    {applicableEvaluations.length > 0 && <section className="lineage-trust-banner attention"><CircleHelp /><div><strong>Rule authority is separate from detections</strong><p>Green means Denali had the required evidence to evaluate the rule. Yellow or red identifies an evidence boundary—a partial, missing, unsupported, or failed source—so zero detections must not be read as zero risk.</p></div><span>READ FIRST</span></section>}
     <section className="detection-coverage-grid" aria-label="Detection rule coverage">
-      {applicableEvaluations.map((item) => <div className={`detection-coverage-card ${item.state}`} key={item.rule_uid}><span className="detection-coverage-icon">{item.state === "complete" ? <CircleCheck /> : <CircleAlert />}</span><div><strong>{detectionRuleName(item.rule_uid)}</strong><small>{item.rule_uid}</small><p>{item.detail ?? `${item.confirmed_detections} confirmed; ${item.incomplete_candidates} incomplete candidates.`}</p></div><span className="detection-coverage-state">{titleCase(item.state)}</span></div>)}
+      {applicableEvaluations.map((item) => <div className={`detection-coverage-card ${item.state}`} key={item.rule_uid}><span className="detection-coverage-icon">{item.state === "complete" ? <CircleCheck /> : <CircleAlert />}</span><div><strong>{detectionRuleName(item.rule_uid)}</strong><small>{item.rule_uid}</small><p>{detectionEvaluationSummary(item)}</p></div><span className="detection-coverage-state">{detectionEvaluationStateLabel(item.state)}</span></div>)}
       {applicableEvaluations.length === 0 && <div className="lineage-trust-banner detection-applicability-empty"><CircleHelp /><div><strong>No runtime detection rules apply to the collected sources</strong><p>Connect a supported activity source to evaluate its bounded behavior rules. This is an applicability boundary, not evidence that runtime risk is absent.</p></div><span>NOT APPLICABLE</span></div>}
     </section>
     <section className="panel detections-panel">
@@ -2745,13 +2752,14 @@ function RuntimeDetectionsPage({
 }
 
 function RuntimeDetectionRow({ item, onClick }: { item: RuntimeDetection; onClick: () => void }) {
-  const actor = stringValue(item.attributes.actor_display_name) ?? stringValue(item.attributes.actor_uid) ?? "Not provided";
+  const actor = stringValue(item.attributes.actor_display_name) ?? stringValue(item.attributes.actor_uid) ?? "Actor identity not observed";
+  const scope = runtimeDetectionScope(item);
   return <button className="detections-table-row" role="row" onClick={onClick}>
-    <span className="detection-title-cell"><span className="asset-icon coral"><Gauge /></span><span><strong>{item.title}</strong><small>{item.rule_uid}</small></span></span>
+    <span className="detection-title-cell"><span className="asset-icon coral"><Gauge /></span><span><strong>{item.title}</strong>{scope && <small title={scope}>{scope}</small>}<small>{item.rule_uid}</small></span></span>
     <span><span className={`severity-badge ${item.severity}`}>{titleCase(item.severity)}</span></span>
     <span><span className={`finding-state ${item.state}`}>{titleCase(item.state)}</span></span>
     <span className="detection-evidence-count"><strong>{item.activity_count}</strong> activities<small>{item.asset_count} exact assets</small></span>
-    <span className="detection-actor"><strong>{actor}</strong><small>{Math.round(item.confidence * 100)}% evidence confidence</small></span>
+    <span className="detection-actor"><strong>{actor}</strong><small>{Math.round(item.confidence * 100)}% evidence-link confidence</small></span>
     <span>{formatTime(item.last_seen_at)}</span><span><ChevronRight size={17} /></span>
   </button>;
 }

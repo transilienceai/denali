@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "product": "denali",
+  "change": "no_external_change",
+  "reason": "Clarify the authenticated browser presentation of existing runtime detection evaluations and exact detection identities. The change uses the existing summary, list and evaluation reads and does not alter routes, response schemas, authorization, named capabilities, CLI behavior, gateway receivers or provider execution.",
+  "capabilities": [],
+  "contract_files": [],
+  "documentation_files": [],
+  "test_files": [],
+  "cli": {
+    "impact": "none",
+    "reason": "Existing detection commands, rule identifiers, response schemas and scopes are unchanged; this is browser-only explanatory presentation."
+  },
+  "gateway": {
+    "impact": "none",
+    "reason": "No Platform adapter, MCP schema or receiver changes; the browser continues to consume existing bounded detection reads."
+  }
+}
