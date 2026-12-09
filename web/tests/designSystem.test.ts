@@ -38,6 +38,13 @@ test("connection evidence states use theme-aware role surfaces", () => {
   assert.match(styles, /\.region-discovery \{[\s\S]*?background: var\(--color-role-status-low-subtle\)/);
 });
 
+test("runtime investigation surfaces preserve dark-mode evidence and authority states", () => {
+  assert.match(styles, /\.investigation-metric,[\s\S]*?background: var\(--color-role-surface-container-default\)/);
+  assert.match(styles, /\.investigation-chain \{[\s\S]*?background-color: var\(--color-role-surface-component-subtle\)/);
+  assert.match(styles, /\.investigation-constraints > div\.attention \{[\s\S]*?background: var\(--color-role-status-medium-subtle\)/);
+  assert.match(styles, /\.investigation-response-boundary \{[\s\S]*?background: var\(--color-role-status-low-subtle\)/);
+});
+
 test("ships Denali's favicon from the public root", () => {
   assert.match(index, /<link rel="icon" href="\/favicon\.ico" sizes="any" \/>/);
   assert.ok(favicon.byteLength > 0);

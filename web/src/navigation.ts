@@ -73,7 +73,7 @@ const DRAWER_TABS: Record<DrawerKind, readonly string[]> = {
   issue: ["overview", "path", "evidence"],
   activity: ["overview", "evidence"],
   session: ["overview"],
-  detection: ["overview", "evidence"],
+  detection: ["overview", "investigation", "evidence"],
 };
 
 const DRAWER_KINDS = new Set<DrawerKind>(Object.keys(DRAWER_TABS) as DrawerKind[]);
