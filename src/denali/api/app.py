@@ -184,6 +184,7 @@ from denali.integrations.shared_microsoft import (
     selected_subscriptions,
     shared_microsoft_enabled,
 )
+from denali.investigations import InvestigationConflictError
 from denali.resource_writes.api import INTERNAL_PATH as RESOURCE_ACTION_PATH
 from denali.resource_writes.api import register_remediation_routes
 from denali.resource_writes.service import RemediationService
@@ -600,6 +601,32 @@ class InventoryReader(Protocol):
 
     def get_runtime_detection(self, tenant_id: str, detection_id: str) -> dict[str, Any] | None: ...
 
+    def investigation_summary(self, tenant_id: str) -> dict[str, Any]: ...
+
+    def list_investigations(
+        self,
+        tenant_id: str,
+        *,
+        status: str | None = None,
+        priority: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]: ...
+
+    def get_investigation(self, tenant_id: str, investigation_id: str) -> dict[str, Any] | None: ...
+
+    def create_investigation(
+        self, tenant_id: str, detection_id: str, **values: Any
+    ) -> dict[str, Any] | None: ...
+
+    def update_investigation(
+        self, tenant_id: str, investigation_id: str, **values: Any
+    ) -> dict[str, Any] | None: ...
+
+    def link_investigation_detection(
+        self, tenant_id: str, investigation_id: str, detection_id: str, **values: Any
+    ) -> dict[str, Any] | None: ...
+
     def create_runtime_response_request(
         self, tenant_id: str, detection_id: str, **values: Any
     ) -> dict[str, Any] | None: ...
@@ -693,6 +720,77 @@ class RuntimeResponseReview(BaseModel):
 
     decision: Literal["approved", "rejected"]
     review_note: str | None = Field(default=None, max_length=2000)
+
+
+InvestigationStatus = Literal["open", "in_progress", "monitoring", "closed"]
+InvestigationPriority = Literal["critical", "high", "medium", "low"]
+
+
+class InvestigationCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    detection_id: UUID
+    title: str | None = Field(default=None, min_length=1, max_length=180)
+    summary: str = Field(default="", max_length=4000)
+    priority: InvestigationPriority | None = None
+    assign_to_self: StrictBool = True
+
+    @field_validator("title", mode="after")
+    @classmethod
+    def clean_optional_title(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("title must contain non-whitespace text")
+        return cleaned
+
+    @field_validator("summary", mode="after")
+    @classmethod
+    def clean_summary(cls, value: str) -> str:
+        return value.strip()
+
+
+class InvestigationUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_version: int = Field(ge=1)
+    title: str | None = Field(default=None, min_length=1, max_length=180)
+    summary: str | None = Field(default=None, max_length=4000)
+    status: InvestigationStatus | None = None
+    priority: InvestigationPriority | None = None
+    assign_to_self: StrictBool | None = None
+
+    @field_validator("title", mode="after")
+    @classmethod
+    def clean_optional_title(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("title must contain non-whitespace text")
+        return cleaned
+
+    @field_validator("summary", mode="after")
+    @classmethod
+    def clean_optional_summary(cls, value: str | None) -> str | None:
+        return None if value is None else value.strip()
+
+    @model_validator(mode="after")
+    def require_change(self) -> InvestigationUpdate:
+        changed_fields = self.model_fields_set - {"expected_version"}
+        if not changed_fields:
+            raise ValueError("at least one investigation change is required")
+        if any(getattr(self, field) is None for field in changed_fields):
+            raise ValueError("investigation changes cannot be null")
+        return self
+
+
+class InvestigationDetectionLink(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    detection_id: UUID
+    expected_version: int = Field(ge=1)
 
 
 class VulnerabilityImportCreate(BaseModel):
@@ -7075,6 +7173,122 @@ def create_app(
         row = repo.get_activity(current_tenant, str(activity_id))
         if row is None:
             raise HTTPException(status_code=404, detail="activity not found")
+        return row
+
+    @app.get("/v1/investigations/summary")
+    def investigation_summary(request: Request) -> dict[str, Any]:
+        repo, current_tenant = _context(request)
+        return repo.investigation_summary(current_tenant)
+
+    @app.get("/v1/investigations")
+    def list_investigations(
+        request: Request,
+        status: InvestigationStatus | None = None,
+        priority: InvestigationPriority | None = None,
+        limit: int = Query(default=100, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+    ) -> dict[str, Any]:
+        repo, current_tenant = _context(request)
+        return {
+            "items": repo.list_investigations(
+                current_tenant,
+                status=status,
+                priority=priority,
+                limit=limit,
+                offset=offset,
+            ),
+            "limit": limit,
+            "offset": offset,
+        }
+
+    @app.post("/v1/investigations", status_code=201)
+    def create_investigation(request: Request, case: InvestigationCreate) -> dict[str, Any]:
+        repo, current_tenant = _context(request)
+        actor = (
+            request.state.denali_auth.user_id
+            if request.app.state.auth_mode == "clerk"
+            else "local-admin"
+        )
+        try:
+            row = repo.create_investigation(
+                current_tenant,
+                str(case.detection_id),
+                title=case.title,
+                summary=case.summary,
+                priority=case.priority,
+                created_by=actor,
+                assign_to_self=case.assign_to_self,
+            )
+        except InvestigationConflictError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        if row is None:
+            raise HTTPException(status_code=404, detail="runtime detection not found")
+        return row
+
+    @app.get("/v1/investigations/{investigation_id}")
+    def investigation_detail(request: Request, investigation_id: UUID) -> dict[str, Any]:
+        repo, current_tenant = _context(request)
+        row = repo.get_investigation(current_tenant, str(investigation_id))
+        if row is None:
+            raise HTTPException(status_code=404, detail="investigation not found")
+        return row
+
+    @app.patch("/v1/investigations/{investigation_id}")
+    def update_investigation(
+        request: Request,
+        investigation_id: UUID,
+        update: InvestigationUpdate,
+    ) -> dict[str, Any]:
+        repo, current_tenant = _context(request)
+        actor = (
+            request.state.denali_auth.user_id
+            if request.app.state.auth_mode == "clerk"
+            else "local-admin"
+        )
+        changes = update.model_dump(exclude_unset=True)
+        expected_version = int(changes.pop("expected_version"))
+        if "assign_to_self" in changes:
+            changes["owner_user_id"] = actor if changes.pop("assign_to_self") else None
+        try:
+            row = repo.update_investigation(
+                current_tenant,
+                str(investigation_id),
+                expected_version=expected_version,
+                actor_user_id=actor,
+                changes=changes,
+            )
+        except InvestigationConflictError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        if row is None:
+            raise HTTPException(status_code=404, detail="investigation not found")
+        return row
+
+    @app.post("/v1/investigations/{investigation_id}/detections")
+    def link_investigation_detection(
+        request: Request,
+        investigation_id: UUID,
+        link: InvestigationDetectionLink,
+    ) -> dict[str, Any]:
+        repo, current_tenant = _context(request)
+        actor = (
+            request.state.denali_auth.user_id
+            if request.app.state.auth_mode == "clerk"
+            else "local-admin"
+        )
+        try:
+            row = repo.link_investigation_detection(
+                current_tenant,
+                str(investigation_id),
+                str(link.detection_id),
+                expected_version=link.expected_version,
+                actor_user_id=actor,
+            )
+        except InvestigationConflictError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        except ValueError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from error
+        if row is None:
+            raise HTTPException(status_code=404, detail="investigation not found")
         return row
 
     @app.get("/v1/detections/summary")

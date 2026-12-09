@@ -1142,6 +1142,74 @@ export type RuntimeSessionDetail = RuntimeSessionSummary & {
   truncated: boolean;
 };
 
+export type InvestigationStatus = "open" | "in_progress" | "monitoring" | "closed";
+export type InvestigationPriority = "critical" | "high" | "medium" | "low";
+
+export type RuntimeInvestigation = {
+  id: string;
+  primary_detection_id: string;
+  title: string;
+  summary: string;
+  status: InvestigationStatus;
+  priority: InvestigationPriority;
+  created_by: string;
+  owner_user_id: string | null;
+  version: number;
+  created_at: string;
+  updated_at: string;
+  closed_at: string | null;
+  primary_detection_rule_uid: string;
+  primary_detection_title: string;
+  primary_detection_severity: FindingSeverity;
+  primary_detection_state: "open" | "resolved" | "unknown";
+  primary_detection_confidence: number;
+  detection_count: number;
+  event_count: number;
+};
+
+export type InvestigationDetection = {
+  id: string;
+  rule_uid: string;
+  title: string;
+  description: string;
+  risk: string;
+  investigation_guidance: string;
+  severity: FindingSeverity;
+  state: "open" | "resolved" | "unknown";
+  confidence: number;
+  first_seen_at: string;
+  last_seen_at: string;
+  role: "primary" | "supporting";
+  linked_by?: string;
+  linked_at?: string;
+};
+
+export type InvestigationEvent = {
+  id: number;
+  event_type: "created" | "status_changed" | "priority_changed" | "owner_changed" | "case_content_updated" | "detection_linked";
+  actor_user_id: string;
+  details: Record<string, unknown>;
+  created_at: string;
+};
+
+export type RuntimeInvestigationDetail = Omit<
+  RuntimeInvestigation,
+  "primary_detection_rule_uid" | "primary_detection_title" | "primary_detection_severity" |
+  "primary_detection_state" | "primary_detection_confidence" | "event_count"
+> & {
+  primary_detection: InvestigationDetection;
+  supporting_detections: InvestigationDetection[];
+  events: InvestigationEvent[];
+  events_truncated: boolean;
+};
+
+export type RuntimeInvestigationSummary = {
+  total: number;
+  by_status: Partial<Record<InvestigationStatus, number>>;
+  active_by_priority: Partial<Record<InvestigationPriority, number>>;
+  unassigned_active: number;
+};
+
 export type RuntimeDetection = {
   id: string;
   correlation_key: string;
