@@ -36,6 +36,11 @@ import type {
   RuntimeDetectionDetail,
   RuntimeDetectionEvaluation,
   RuntimeDetectionSummary,
+  RuntimeInvestigation,
+  RuntimeInvestigationDetail,
+  RuntimeInvestigationSummary,
+  InvestigationPriority,
+  InvestigationStatus,
   RuntimeResponseRequest,
   Summary,
   Vulnerability,
@@ -656,6 +661,57 @@ export const api = {
     ),
   runtimeSessionExport: (sessionKey: string) =>
     requestBlob(`/v1/runtime/sessions/${encodeURIComponent(sessionKey)}/export`),
+  investigationSummary: () =>
+    request<RuntimeInvestigationSummary>("/v1/investigations/summary"),
+  investigations: (filters: {
+    status?: InvestigationStatus;
+    priority?: InvestigationPriority;
+    limit?: number;
+    offset?: number;
+  } = {}) => {
+    const query = new URLSearchParams();
+    query.set("limit", String(filters.limit ?? 100));
+    query.set("offset", String(filters.offset ?? 0));
+    if (filters.status) query.set("status", filters.status);
+    if (filters.priority) query.set("priority", filters.priority);
+    return request<{ items: RuntimeInvestigation[]; limit: number; offset: number }>(
+      `/v1/investigations?${query.toString()}`,
+    );
+  },
+  investigation: (id: string) =>
+    request<RuntimeInvestigationDetail>(`/v1/investigations/${encodeURIComponent(id)}`),
+  createInvestigation: (input: {
+    detection_id: string;
+    title?: string;
+    summary?: string;
+    priority?: InvestigationPriority;
+    assign_to_self?: boolean;
+  }) => request<RuntimeInvestigationDetail>("/v1/investigations", {
+    method: "POST",
+    body: JSON.stringify(input),
+  }),
+  updateInvestigation: (id: string, input: {
+    expected_version: number;
+    title?: string;
+    summary?: string;
+    status?: InvestigationStatus;
+    priority?: InvestigationPriority;
+    assign_to_self?: boolean;
+  }) => request<RuntimeInvestigationDetail>(`/v1/investigations/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(input),
+  }),
+  linkInvestigationDetection: (
+    id: string,
+    detectionId: string,
+    expectedVersion: number,
+  ) => request<RuntimeInvestigationDetail>(
+    `/v1/investigations/${encodeURIComponent(id)}/detections`,
+    {
+      method: "POST",
+      body: JSON.stringify({ detection_id: detectionId, expected_version: expectedVersion }),
+    },
+  ),
   detectionSummary: () => request<RuntimeDetectionSummary>("/v1/detections/summary"),
   detections: () => request<{ items: RuntimeDetection[] }>("/v1/detections?limit=500"),
   detectionEvaluations: () =>

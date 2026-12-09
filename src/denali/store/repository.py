@@ -53,6 +53,12 @@ from denali.domain import (
     VulnerabilityAssertion,
     VulnerabilityBatch,
 )
+from denali.investigations import (
+    MAX_INVESTIGATION_EVENTS,
+    MAX_SUPPORTING_DETECTIONS,
+    InvestigationConflictError,
+    default_priority,
+)
 from denali.issues import (
     aggregate_issue_evaluation_state,
     evaluate_agent_sensitive_write,
@@ -1399,6 +1405,456 @@ class PostgresInventoryRepository:
                 (tenant_id, state, state, severity, severity, limit, offset),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def investigation_summary(self, tenant_id: str) -> dict[str, Any]:
+        """Return case-workload counts without changing detection semantics."""
+
+        with self._connect(row_factory=dict_row) as connection:
+            by_status = connection.execute(
+                """
+                SELECT status, count(*) AS count
+                FROM runtime_investigation
+                WHERE tenant_id = %s::uuid
+                GROUP BY status
+                """,
+                (tenant_id,),
+            ).fetchall()
+            active_by_priority = connection.execute(
+                """
+                SELECT priority, count(*) AS count
+                FROM runtime_investigation
+                WHERE tenant_id = %s::uuid AND status <> 'closed'
+                GROUP BY priority
+                """,
+                (tenant_id,),
+            ).fetchall()
+            unassigned = connection.execute(
+                """
+                SELECT count(*) AS count
+                FROM runtime_investigation
+                WHERE tenant_id = %s::uuid AND status <> 'closed'
+                  AND owner_user_id IS NULL
+                """,
+                (tenant_id,),
+            ).fetchone()
+        statuses = {str(row["status"]): int(row["count"]) for row in by_status}
+        return {
+            "total": sum(statuses.values()),
+            "by_status": statuses,
+            "active_by_priority": {
+                str(row["priority"]): int(row["count"]) for row in active_by_priority
+            },
+            "unassigned_active": int(unassigned["count"]) if unassigned else 0,
+        }
+
+    def list_investigations(
+        self,
+        tenant_id: str,
+        *,
+        status: str | None = None,
+        priority: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        """List tenant case records with a bounded primary-detection projection."""
+
+        with self._connect(row_factory=dict_row) as connection:
+            rows = connection.execute(
+                """
+                SELECT investigation.id, investigation.primary_detection_id,
+                       investigation.title, investigation.summary,
+                       investigation.status, investigation.priority,
+                       investigation.created_by, investigation.owner_user_id,
+                       investigation.version, investigation.created_at,
+                       investigation.updated_at, investigation.closed_at,
+                       detection.rule_uid AS primary_detection_rule_uid,
+                       detection.title AS primary_detection_title,
+                       detection.severity AS primary_detection_severity,
+                       detection.state AS primary_detection_state,
+                       detection.confidence AS primary_detection_confidence,
+                       1 + (SELECT count(*)
+                            FROM runtime_investigation_detection linked
+                            WHERE linked.tenant_id = investigation.tenant_id
+                              AND linked.investigation_id = investigation.id)
+                           AS detection_count,
+                       (SELECT count(*)
+                        FROM runtime_investigation_event event
+                        WHERE event.tenant_id = investigation.tenant_id
+                          AND event.investigation_id = investigation.id) AS event_count
+                FROM runtime_investigation investigation
+                JOIN runtime_detection detection
+                  ON detection.tenant_id = investigation.tenant_id
+                 AND detection.id = investigation.primary_detection_id
+                WHERE investigation.tenant_id = %s::uuid
+                  AND (%s::text IS NULL OR investigation.status = %s::text)
+                  AND (%s::text IS NULL OR investigation.priority = %s::text)
+                ORDER BY
+                  CASE investigation.status
+                    WHEN 'open' THEN 0 WHEN 'in_progress' THEN 1
+                    WHEN 'monitoring' THEN 2 ELSE 3 END,
+                  CASE investigation.priority
+                    WHEN 'critical' THEN 0 WHEN 'high' THEN 1
+                    WHEN 'medium' THEN 2 ELSE 3 END,
+                  investigation.updated_at DESC, investigation.id
+                LIMIT %s OFFSET %s
+                """,
+                (tenant_id, status, status, priority, priority, limit, offset),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_investigation(self, tenant_id: str, investigation_id: str) -> dict[str, Any] | None:
+        with self._connect(row_factory=dict_row) as connection:
+            return self._investigation_detail(connection, tenant_id, investigation_id)
+
+    def create_investigation(
+        self,
+        tenant_id: str,
+        detection_id: str,
+        *,
+        title: str | None,
+        summary: str,
+        priority: str | None,
+        created_by: str,
+        assign_to_self: bool,
+    ) -> dict[str, Any] | None:
+        """Create one active primary case for an exact tenant-owned detection."""
+
+        try:
+            with self._connect(row_factory=dict_row) as connection:
+                with connection.transaction():
+                    detection = connection.execute(
+                        """
+                        SELECT title, severity
+                        FROM runtime_detection
+                        WHERE tenant_id = %s::uuid AND id = %s::uuid
+                        """,
+                        (tenant_id, detection_id),
+                    ).fetchone()
+                    if detection is None:
+                        return None
+                    case_title = (title or str(detection["title"])).strip()[:180]
+                    if not case_title:
+                        raise ValueError("investigation title must contain text")
+                    case_priority = priority or default_priority(detection["severity"])
+                    owner_user_id = created_by if assign_to_self else None
+                    row = connection.execute(
+                        """
+                        INSERT INTO runtime_investigation
+                          (tenant_id, primary_detection_id, title, summary, priority,
+                           created_by, owner_user_id)
+                        VALUES (%s::uuid, %s::uuid, %s, %s, %s, %s, %s)
+                        RETURNING id
+                        """,
+                        (
+                            tenant_id,
+                            detection_id,
+                            case_title,
+                            summary,
+                            case_priority,
+                            created_by,
+                            owner_user_id,
+                        ),
+                    ).fetchone()
+                    assert row is not None
+                    self._insert_investigation_event(
+                        connection,
+                        tenant_id,
+                        str(row["id"]),
+                        event_type="created",
+                        actor_user_id=created_by,
+                        details={
+                            "primary_detection_id": detection_id,
+                            "status": "open",
+                            "priority": case_priority,
+                            "owner_user_id": owner_user_id,
+                        },
+                    )
+                    return self._investigation_detail(connection, tenant_id, str(row["id"]))
+        except psycopg.errors.UniqueViolation as error:
+            raise InvestigationConflictError(
+                "this detection already has an active investigation"
+            ) from error
+
+    def update_investigation(
+        self,
+        tenant_id: str,
+        investigation_id: str,
+        *,
+        expected_version: int,
+        actor_user_id: str,
+        changes: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """Update case state under optimistic concurrency and append audit events."""
+
+        allowed = {"title", "summary", "status", "priority", "owner_user_id"}
+        if not changes or not set(changes).issubset(allowed):
+            raise ValueError("investigation update has no supported changes")
+        with self._connect(row_factory=dict_row) as connection:
+            with connection.transaction():
+                current = connection.execute(
+                    """
+                    SELECT * FROM runtime_investigation
+                    WHERE tenant_id = %s::uuid AND id = %s::uuid
+                    FOR UPDATE
+                    """,
+                    (tenant_id, investigation_id),
+                ).fetchone()
+                if current is None:
+                    return None
+                if int(current["version"]) != expected_version:
+                    raise InvestigationConflictError(
+                        "investigation changed; reload before updating"
+                    )
+                next_values = {field: changes.get(field, current[field]) for field in allowed}
+                changed = sorted(field for field in allowed if next_values[field] != current[field])
+                if not changed:
+                    return self._investigation_detail(connection, tenant_id, investigation_id)
+                try:
+                    connection.execute(
+                        """
+                        UPDATE runtime_investigation
+                        SET title = %s, summary = %s, status = %s, priority = %s,
+                            owner_user_id = %s, version = version + 1,
+                            updated_at = now(),
+                            closed_at = CASE
+                              WHEN %s = 'closed' THEN COALESCE(closed_at, now())
+                              ELSE NULL END
+                        WHERE tenant_id = %s::uuid AND id = %s::uuid
+                        """,
+                        (
+                            next_values["title"],
+                            next_values["summary"],
+                            next_values["status"],
+                            next_values["priority"],
+                            next_values["owner_user_id"],
+                            next_values["status"],
+                            tenant_id,
+                            investigation_id,
+                        ),
+                    )
+                except psycopg.errors.UniqueViolation as error:
+                    raise InvestigationConflictError(
+                        "this detection already has another active investigation"
+                    ) from error
+                if "status" in changed:
+                    self._insert_investigation_event(
+                        connection,
+                        tenant_id,
+                        investigation_id,
+                        event_type="status_changed",
+                        actor_user_id=actor_user_id,
+                        details={"from": current["status"], "to": next_values["status"]},
+                    )
+                if "priority" in changed:
+                    self._insert_investigation_event(
+                        connection,
+                        tenant_id,
+                        investigation_id,
+                        event_type="priority_changed",
+                        actor_user_id=actor_user_id,
+                        details={
+                            "from": current["priority"],
+                            "to": next_values["priority"],
+                        },
+                    )
+                if "owner_user_id" in changed:
+                    self._insert_investigation_event(
+                        connection,
+                        tenant_id,
+                        investigation_id,
+                        event_type="owner_changed",
+                        actor_user_id=actor_user_id,
+                        details={
+                            "from": current["owner_user_id"],
+                            "to": next_values["owner_user_id"],
+                        },
+                    )
+                content_fields = [field for field in ("title", "summary") if field in changed]
+                if content_fields:
+                    self._insert_investigation_event(
+                        connection,
+                        tenant_id,
+                        investigation_id,
+                        event_type="case_content_updated",
+                        actor_user_id=actor_user_id,
+                        details={"fields": content_fields},
+                    )
+                return self._investigation_detail(connection, tenant_id, investigation_id)
+
+    def link_investigation_detection(
+        self,
+        tenant_id: str,
+        investigation_id: str,
+        detection_id: str,
+        *,
+        expected_version: int,
+        actor_user_id: str,
+    ) -> dict[str, Any] | None:
+        """Add one exact supporting detection to a case under a bounded scope."""
+
+        with self._connect(row_factory=dict_row) as connection:
+            with connection.transaction():
+                investigation = connection.execute(
+                    """
+                    SELECT primary_detection_id, version
+                    FROM runtime_investigation
+                    WHERE tenant_id = %s::uuid AND id = %s::uuid
+                    FOR UPDATE
+                    """,
+                    (tenant_id, investigation_id),
+                ).fetchone()
+                if investigation is None:
+                    return None
+                if int(investigation["version"]) != expected_version:
+                    raise InvestigationConflictError(
+                        "investigation changed; reload before updating"
+                    )
+                if str(investigation["primary_detection_id"]) == detection_id:
+                    raise InvestigationConflictError(
+                        "the primary detection is already part of this investigation"
+                    )
+                detection = connection.execute(
+                    """
+                    SELECT 1 FROM runtime_detection
+                    WHERE tenant_id = %s::uuid AND id = %s::uuid
+                    """,
+                    (tenant_id, detection_id),
+                ).fetchone()
+                if detection is None:
+                    raise ValueError("supporting detection not found")
+                existing = connection.execute(
+                    """
+                    SELECT 1 FROM runtime_investigation_detection
+                    WHERE tenant_id = %s::uuid AND investigation_id = %s::uuid
+                      AND detection_id = %s::uuid
+                    """,
+                    (tenant_id, investigation_id, detection_id),
+                ).fetchone()
+                if existing is not None:
+                    return self._investigation_detail(connection, tenant_id, investigation_id)
+                count = connection.execute(
+                    """
+                    SELECT count(*) AS count FROM runtime_investigation_detection
+                    WHERE tenant_id = %s::uuid AND investigation_id = %s::uuid
+                    """,
+                    (tenant_id, investigation_id),
+                ).fetchone()
+                if count and int(count["count"]) >= MAX_SUPPORTING_DETECTIONS:
+                    raise InvestigationConflictError(
+                        "investigation supporting-detection limit reached"
+                    )
+                connection.execute(
+                    """
+                    INSERT INTO runtime_investigation_detection
+                      (tenant_id, investigation_id, detection_id, linked_by)
+                    VALUES (%s::uuid, %s::uuid, %s::uuid, %s)
+                    """,
+                    (tenant_id, investigation_id, detection_id, actor_user_id),
+                )
+                connection.execute(
+                    """
+                    UPDATE runtime_investigation
+                    SET version = version + 1, updated_at = now()
+                    WHERE tenant_id = %s::uuid AND id = %s::uuid
+                    """,
+                    (tenant_id, investigation_id),
+                )
+                self._insert_investigation_event(
+                    connection,
+                    tenant_id,
+                    investigation_id,
+                    event_type="detection_linked",
+                    actor_user_id=actor_user_id,
+                    details={"detection_id": detection_id, "role": "supporting"},
+                )
+                return self._investigation_detail(connection, tenant_id, investigation_id)
+
+    @staticmethod
+    def _insert_investigation_event(
+        connection,
+        tenant_id: str,
+        investigation_id: str,
+        *,
+        event_type: str,
+        actor_user_id: str,
+        details: dict[str, Any],
+    ) -> None:
+        connection.execute(
+            """
+            INSERT INTO runtime_investigation_event
+              (tenant_id, investigation_id, event_type, actor_user_id, details)
+            VALUES (%s::uuid, %s::uuid, %s, %s, %s::jsonb)
+            """,
+            (
+                tenant_id,
+                investigation_id,
+                event_type,
+                actor_user_id,
+                json.dumps(details, allow_nan=False, separators=(",", ":")),
+            ),
+        )
+
+    @staticmethod
+    def _investigation_detail(
+        connection, tenant_id: str, investigation_id: str
+    ) -> dict[str, Any] | None:
+        investigation = connection.execute(
+            """
+            SELECT * FROM runtime_investigation
+            WHERE tenant_id = %s::uuid AND id = %s::uuid
+            """,
+            (tenant_id, investigation_id),
+        ).fetchone()
+        if investigation is None:
+            return None
+        primary = connection.execute(
+            """
+            SELECT id, rule_uid, title, description, risk, investigation_guidance,
+                   severity, state, confidence, first_seen_at, last_seen_at,
+                   'primary'::text AS role
+            FROM runtime_detection
+            WHERE tenant_id = %s::uuid AND id = %s::uuid
+            """,
+            (tenant_id, investigation["primary_detection_id"]),
+        ).fetchone()
+        supporting = connection.execute(
+            """
+            SELECT detection.id, detection.rule_uid, detection.title,
+                   detection.description, detection.risk,
+                   detection.investigation_guidance, detection.severity,
+                   detection.state, detection.confidence, detection.first_seen_at,
+                   detection.last_seen_at, 'supporting'::text AS role,
+                   linked.linked_by, linked.linked_at
+            FROM runtime_investigation_detection linked
+            JOIN runtime_detection detection
+              ON detection.tenant_id = linked.tenant_id
+             AND detection.id = linked.detection_id
+            WHERE linked.tenant_id = %s::uuid
+              AND linked.investigation_id = %s::uuid
+            ORDER BY linked.linked_at, detection.id
+            """,
+            (tenant_id, investigation_id),
+        ).fetchall()
+        recent_events = connection.execute(
+            """
+            SELECT id, event_type, actor_user_id, details, created_at
+            FROM runtime_investigation_event
+            WHERE tenant_id = %s::uuid AND investigation_id = %s::uuid
+            ORDER BY created_at DESC, id DESC
+            LIMIT %s
+            """,
+            (tenant_id, investigation_id, MAX_INVESTIGATION_EVENTS + 1),
+        ).fetchall()
+        truncated = len(recent_events) > MAX_INVESTIGATION_EVENTS
+        recent_events = recent_events[:MAX_INVESTIGATION_EVENTS]
+        result = dict(investigation)
+        result.pop("tenant_id", None)
+        result["primary_detection"] = None if primary is None else dict(primary)
+        result["supporting_detections"] = [dict(row) for row in supporting]
+        result["events"] = [dict(row) for row in reversed(recent_events)]
+        result["events_truncated"] = truncated
+        result["detection_count"] = 1 + len(supporting)
+        return result
 
     def get_runtime_detection(self, tenant_id: str, detection_id: str) -> dict[str, Any] | None:
         with self._connect(row_factory=dict_row) as connection:

@@ -1,17 +1,18 @@
 {
   "schema_version": 1,
   "baseline_revision": "a7c74e5915b5d079500788192e69d821fa900f4d",
-  "public_operation_count": 137,
-  "explicit_public_operation_count": 133,
+  "public_operation_count": 143,
+  "explicit_public_operation_count": 139,
   "existing_named_read_count": 28,
   "existing_named_write_count": 3,
   "release_named_read_count": 43,
   "release_named_write_count": 16,
   "release_named_resource_write_count": 4,
   "scope_statement": "Product feature parity through named guarded capabilities; deliberately not literal public API parity.",
-  "browser_operation_count": 119,
+  "browser_operation_count": 125,
   "exceptions": {
     "github_incomplete_recovery": "The optional retry_of body on the existing GitHub browser collection route is an authenticated admin checkpoint-recovery workflow. The server validates the full unchanged connection boundary and retains complete historical results without provider reads or fresh timestamps, then retries incomplete repositories only. No client repository list, connection edit or provider grant is accepted. Existing public named collection, jobs and results requests/projections remain unchanged; this private recovery option is deliberately not a new MCP/CLI parameter.",
+    "investigation_casework": "Persistent investigation cases are authenticated tenant-scoped analyst workflow records over exact detections. The initial browser contract supports bounded case text, self-assignment, optimistic concurrency, supporting-detection links and append-only audit events. It does not change evidence, declare an incident, approve a response or execute a provider action. External mutation idempotency, free-text projection and scopes require a separate capability review.",
     "connection_experience": "The provider catalog, durable onboarding receipts and fixed one-time navigation return are browser workflows. They expose rollout policy and safe lifecycle metadata without expanding connection scopes or provider permissions. Existing named validation, collection, job and result capabilities preserve their contracts; no new MCP tools or CLI release is required.",
     "shared_microsoft_pilot": "Default-off shared Azure and Entra plans, Microsoft consent, Azure Reader setup and attachment are organization-admin browser handoffs. Azure requires the tenant-specific v2 admin-consent endpoint with explicit openid only, selected-client binding and the server-projected registered callback; Entra's existing consent bundle is unchanged. Existing connection validation/collection/jobs and findings/inventory capabilities reuse attached references without new MCP tool names, login scopes or provider-write authority. GET setup also rotates one-time state and requires admin.",
     "shared_github_pilot": "Default-off shared GitHub installation consent, existing-installation PKCE re-verification and attachment are authenticated browser workflows. Re-verification resolves the current organization's stored Platform reference and refreshes only its verified available catalog; saved Denali repository selections and lifecycle remain unchanged. Existing named validation, collection, job polling and results capabilities retain their contracts; no new MCP lifecycle tools or customer repository writes are advertised.",
@@ -1256,6 +1257,72 @@
       "class": "product",
       "disposition": "existing_capability",
       "capability": "activity-detail"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/investigations/summary",
+      "handler": "investigation_summary",
+      "browser_methods": [
+        "investigationSummary"
+      ],
+      "class": "product",
+      "disposition": "excluded_authenticated_browser_casework",
+      "capability": null
+    },
+    {
+      "method": "GET",
+      "path": "/v1/investigations",
+      "handler": "list_investigations",
+      "browser_methods": [
+        "investigations"
+      ],
+      "class": "product",
+      "disposition": "excluded_authenticated_browser_casework",
+      "capability": null
+    },
+    {
+      "method": "POST",
+      "path": "/v1/investigations",
+      "handler": "create_investigation",
+      "browser_methods": [
+        "createInvestigation"
+      ],
+      "class": "product",
+      "disposition": "excluded_authenticated_browser_casework",
+      "capability": null
+    },
+    {
+      "method": "GET",
+      "path": "/v1/investigations/{investigation_id}",
+      "handler": "investigation_detail",
+      "browser_methods": [
+        "investigation"
+      ],
+      "class": "product",
+      "disposition": "excluded_authenticated_browser_casework",
+      "capability": null
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/investigations/{investigation_id}",
+      "handler": "update_investigation",
+      "browser_methods": [
+        "updateInvestigation"
+      ],
+      "class": "product",
+      "disposition": "excluded_authenticated_browser_casework",
+      "capability": null
+    },
+    {
+      "method": "POST",
+      "path": "/v1/investigations/{investigation_id}/detections",
+      "handler": "link_investigation_detection",
+      "browser_methods": [
+        "linkInvestigationDetection"
+      ],
+      "class": "product",
+      "disposition": "excluded_authenticated_browser_casework",
+      "capability": null
     },
     {
       "method": "GET",
