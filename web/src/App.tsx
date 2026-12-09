@@ -457,6 +457,49 @@ function App({ canWrite = true, accountControls, profilePage, deploymentMode = n
     void loadAll();
   }, [loadAll]);
 
+  const fetchDetectionData = useCallback(
+    () => Promise.all([
+      api.detectionSummary(),
+      api.detections(),
+      api.detectionEvaluations(),
+    ]),
+    [],
+  );
+
+  useEffect(() => {
+    if (loading || page !== "detections") return;
+    let cancelled = false;
+    let requestInFlight = false;
+    const refresh = async () => {
+      if (requestInFlight || document.visibilityState === "hidden") return;
+      requestInFlight = true;
+      try {
+        const [summaryResult, detectionsResult, evaluationsResult] = await fetchDetectionData();
+        if (!cancelled) {
+          setDetectionSummary(summaryResult);
+          setDetections(detectionsResult.items);
+          setDetectionEvaluations(evaluationsResult.items);
+        }
+      } catch {
+        // Retain the last trustworthy result. The normal page refresh remains the explicit retry.
+      } finally {
+        requestInFlight = false;
+      }
+    };
+    const timer = window.setInterval(() => void refresh(), 5000);
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === "visible") void refresh();
+    };
+    window.addEventListener("focus", refreshWhenVisible);
+    document.addEventListener("visibilitychange", refreshWhenVisible);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refreshWhenVisible);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
+    };
+  }, [fetchDetectionData, loading, page]);
+
   const hasRunningConnection = connections.some(
     (connection) => connection.validation_state === "running"
       || connection.evidence_collection_state === "running"
