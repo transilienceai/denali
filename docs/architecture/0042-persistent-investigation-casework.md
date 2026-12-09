@@ -53,6 +53,16 @@ verified Clerk session and never accepts a tenant or Organization identifier in 
 query, or route. Assignment is intentionally limited to self-assign or unassign; a browser cannot
 assert another Clerk identity.
 
+The browser presents casework as a dedicated `/investigations` queue plus a refresh-safe case
+drawer. An analyst can start or resume the active case from a detection's Investigation tab,
+filter the queue by triage and ownership, update bounded case fields, self-assign or unassign,
+link an existing tenant-owned detection, and review append-only history. A stale version reloads
+the current case before the analyst may retry, rather than silently overwriting another change.
+Member sessions receive the same read projection without mutation controls; the API remains the
+authoritative role boundary. The detection workbench resolves its active case through an exact
+`primary_detection_id` list filter that remains scoped by the server-resolved tenant; it does not
+scan a bounded page and risk missing a case in a large workspace.
+
 Opening or updating an investigation does not mutate detection state, convert the case into an
 incident, approve a response, execute a provider action, or strengthen incomplete evidence.
 Response proposals retain their separate exact-target and independent-approval contract.
@@ -71,7 +81,7 @@ unchanged.
 - Concurrent edits fail visibly instead of silently losing another analyst's work.
 - Tenant isolation is enforced in every query and by composite case/detection foreign keys.
 - Audit history is durable and append-only, while analyst free text is not multiplied into it.
-- A future case UI can compose this contract with the existing investigation workbench without a
-  schema redesign.
+- The case queue composes with the existing detection workbench without copying evidence or
+  weakening the distinction between a detection, case, incident, and response.
 - Migration `032_runtime_investigations.sql` must run explicitly before the hosted API uses these
   routes. No new environment variable or secret is required.

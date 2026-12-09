@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "product": "denali",
+  "change": "no_external_change",
+  "reason": "Add the authenticated browser queue and workbench for the existing persistent investigation-case contract, plus an exact tenant-scoped primary-detection filter on the existing browser list route. Named external capabilities, CLI schemas, gateway receivers, scopes, and provider execution contracts remain unchanged.",
+  "capabilities": [],
+  "contract_files": [],
+  "documentation_files": [],
+  "test_files": [],
+  "cli": {
+    "impact": "none",
+    "reason": "Investigation casework remains intentionally excluded from CLI and MCP exposure; no command, schema, scope, or packaged contract changes."
+  },
+  "gateway": {
+    "impact": "none",
+    "reason": "No Platform adapter or receiver is added; the same-origin authenticated browser API remains the only casework surface."
+  }
+}

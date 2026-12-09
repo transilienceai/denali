@@ -609,6 +609,7 @@ class InventoryReader(Protocol):
         *,
         status: str | None = None,
         priority: str | None = None,
+        primary_detection_id: str | None = None,
         limit: int = 100,
         offset: int = 0,
     ) -> list[dict[str, Any]]: ...
@@ -7185,6 +7186,7 @@ def create_app(
         request: Request,
         status: InvestigationStatus | None = None,
         priority: InvestigationPriority | None = None,
+        primary_detection_id: UUID | None = None,
         limit: int = Query(default=100, ge=1, le=500),
         offset: int = Query(default=0, ge=0),
     ) -> dict[str, Any]:
@@ -7194,6 +7196,9 @@ def create_app(
                 current_tenant,
                 status=status,
                 priority=priority,
+                primary_detection_id=(
+                    str(primary_detection_id) if primary_detection_id is not None else None
+                ),
                 limit=limit,
                 offset=offset,
             ),

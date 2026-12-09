@@ -97,7 +97,11 @@ def test_investigation_browser_contract_is_bounded_and_versioned() -> None:
     app = create_app(repository=repository, migrate_on_start=False)
     with TestClient(app) as client:
         assert client.get("/v1/investigations/summary").json()["total"] == 1
-        listed = client.get("/v1/investigations?status=open&priority=high&limit=25&offset=50")
+        listed = client.get(
+            "/v1/investigations"
+            f"?status=open&priority=high&primary_detection_id={PRIMARY_DETECTION_ID}"
+            "&limit=25&offset=50"
+        )
         assert listed.status_code == 200
         assert listed.json()["items"][0]["id"] == INVESTIGATION_ID
         created = client.post(
@@ -127,7 +131,13 @@ def test_investigation_browser_contract_is_bounded_and_versioned() -> None:
     assert repository.calls[1] == (
         "list",
         DEFAULT_LOCAL_TENANT,
-        {"status": "open", "priority": "high", "limit": 25, "offset": 50},
+        {
+            "status": "open",
+            "priority": "high",
+            "primary_detection_id": PRIMARY_DETECTION_ID,
+            "limit": 25,
+            "offset": 50,
+        },
     )
     create_values = repository.calls[2][3]
     assert create_values["title"] == "Unexpected credentialed destination"
@@ -177,6 +187,7 @@ def test_investigation_contract_rejects_unsafe_or_stale_changes() -> None:
             == 404
         )
         assert client.get("/v1/investigations?status=incident").status_code == 422
+        assert client.get("/v1/investigations?primary_detection_id=not-a-uuid").status_code == 422
         assert client.get("/v1/investigations?limit=501").status_code == 422
 
 

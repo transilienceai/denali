@@ -8,6 +8,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  ClipboardList,
   CircleAlert,
   CircleCheck,
   CircleHelp,
@@ -23,6 +24,7 @@ import {
   Fingerprint,
   Gauge,
   GitBranch,
+  History,
   LayoutDashboard,
   Link2,
   ListFilter,
@@ -43,6 +45,7 @@ import {
   Sparkles,
   Sun,
   Trash2,
+  UserCheck,
   UserRound,
   Waypoints,
   X,
@@ -50,7 +53,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
-import { api, type ConnectionCatalog } from "./api";
+import { api, ApiError, type ConnectionCatalog } from "./api";
 import { SharedAwsPilot } from "./SharedAwsPilot";
 import { SharedGcpPilot } from "./SharedGcpPilot";
 import { SharedGoogleWorkspacePilot } from "./SharedGoogleWorkspacePilot";
@@ -97,6 +100,12 @@ import {
   type Page,
 } from "./navigation";
 import { applicableDetectionEvaluations, inventoryEvidenceSummary } from "./presentation";
+import {
+  activeInvestigationForDetection,
+  availableSupportingDetections,
+  filterInvestigations,
+  investigationEventPresentation,
+} from "./investigationCasework";
 import { buildRuntimeInvestigationPacket } from "./runtimeInvestigation";
 import { applyTheme, currentTheme, nextTheme, type Theme } from "./theme";
 import type { DeploymentMode } from "./deploymentStatus";
@@ -127,6 +136,8 @@ import type {
   IssueDetail,
   IssueEvaluation,
   IssueSummary,
+  InvestigationPriority,
+  InvestigationStatus,
   Relationship,
   RuntimeActivity,
   RuntimeActivityDetail,
@@ -137,6 +148,9 @@ import type {
   RuntimeDetectionDetail,
   RuntimeDetectionEvaluation,
   RuntimeDetectionSummary,
+  RuntimeInvestigation,
+  RuntimeInvestigationDetail,
+  RuntimeInvestigationSummary,
   Summary,
   Vulnerability,
   VulnerabilityDetail,
@@ -149,6 +163,7 @@ type FindingDetailTab = "overview" | "evidence" | "history";
 type IssueDetailTab = "overview" | "path" | "evidence";
 type VulnerabilityDetailTab = "overview" | "evidence" | "sources";
 type DetectionDetailTab = "overview" | "investigation" | "evidence";
+type InvestigationDetailTab = "overview" | "detections" | "history";
 type ConnectionProvider = Connection["provider"];
 type FilterNavigation = {
   values: Readonly<Record<string, string>>;
@@ -330,6 +345,7 @@ function App({ canWrite = true, accountControls, profilePage, deploymentMode = n
   const [connectionMonitorError, setConnectionMonitorError] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [refreshVersion, setRefreshVersion] = useState(0);
+  const [caseworkVersion, setCaseworkVersion] = useState(0);
   const [theme, setTheme] = useState<Theme>(currentTheme);
 
   useEffect(() => {
@@ -625,6 +641,8 @@ function App({ canWrite = true, accountControls, profilePage, deploymentMode = n
     navigation.drawer?.kind === "session" ? navigation.drawer.id : null;
   const selectedDetectionId =
     navigation.drawer?.kind === "detection" ? navigation.drawer.id : null;
+  const selectedInvestigationId =
+    navigation.drawer?.kind === "investigation" ? navigation.drawer.id : null;
   const runningOperations = runningConnectionOperations(connections);
   const visibleRunningOperations = page === "connections"
     ? runningOperations.filter(({ connection }) => connection.id !== (navigation.query.connection ?? connections[0]?.id))
@@ -764,6 +782,12 @@ function App({ canWrite = true, accountControls, profilePage, deploymentMode = n
               navigation={filterNavigation}
               onOpenDetection={(id) => openDrawer("detection", id)}
             />
+          ) : page === "investigations" ? (
+            <InvestigationsPage
+              navigation={filterNavigation}
+              refreshVersion={caseworkVersion}
+              onOpenInvestigation={(id) => openDrawer("investigation", id)}
+            />
           ) : (
             <Sources coverage={coverage} />
           )}
@@ -781,6 +805,18 @@ function App({ canWrite = true, accountControls, profilePage, deploymentMode = n
             openDrawer("activity", activityId);
           }}
           onUpdated={loadAll}
+          canWrite={canWrite}
+        />
+      )}
+      {selectedInvestigationId && (
+        <InvestigationDrawer
+          investigationId={selectedInvestigationId}
+          detections={detections}
+          tab={(navigation.drawer?.tab ?? "overview") as InvestigationDetailTab}
+          onTab={setDrawerTab}
+          onClose={closeDrawer}
+          onOpenDetection={(detectionId) => openDrawer("detection", detectionId)}
+          onChanged={() => setCaseworkVersion((version) => version + 1)}
           canWrite={canWrite}
         />
       )}
@@ -840,6 +876,10 @@ function App({ canWrite = true, accountControls, profilePage, deploymentMode = n
           onOpenAsset={(assetId) => {
             openDrawer("asset", assetId);
           }}
+          onOpenInvestigation={(investigationId) => {
+            setCaseworkVersion((version) => version + 1);
+            openDrawer("investigation", investigationId);
+          }}
         />
       )}
     </div>
@@ -868,6 +908,7 @@ function Sidebar({ page, onNavigate, open }: { page: Page; onNavigate: (page: Pa
         <p className="nav-heading">MONITOR</p>
         <NavButton active={page === "runtime"} icon={Activity} label="Runtime activity" onClick={() => onNavigate("runtime")} />
         <NavButton active={page === "detections"} icon={Gauge} label="Detections" onClick={() => onNavigate("detections")} />
+        <NavButton active={page === "investigations"} icon={ClipboardList} label="Investigations" onClick={() => onNavigate("investigations")} />
         <p className="nav-heading">DATA</p>
         <NavButton active={page === "sources"} icon={Waypoints} label="Sources & coverage" onClick={() => onNavigate("sources")} />
         <p className="nav-heading">ACCOUNT</p>
@@ -933,6 +974,7 @@ function Topbar({
     codeToCloud: { eyebrow: "Lineage", title: "Code to cloud" },
     runtime: { eyebrow: "Runtime", title: "AI runtime activity" },
     detections: { eyebrow: "Behavior", title: "Runtime detections" },
+    investigations: { eyebrow: "Response", title: "Investigation casework" },
     sources: { eyebrow: "Data confidence", title: "Sources & coverage" },
     profile: { eyebrow: "Workspace", title: "Profile & organization" },
   };
@@ -2714,7 +2756,233 @@ function RuntimeDetectionRow({ item, onClick }: { item: RuntimeDetection; onClic
   </button>;
 }
 
-function RuntimeDetectionDrawer({ detectionId, evaluations, tab, onTab, onClose, onOpenActivity, onOpenAsset, canWrite }: { detectionId: string; evaluations: RuntimeDetectionEvaluation[]; tab: DetectionDetailTab; onTab: (tab: string) => void; onClose: () => void; onOpenActivity: (id: string) => void; onOpenAsset: (id: string) => void; canWrite: boolean }) {
+function InvestigationsPage({ navigation, refreshVersion, onOpenInvestigation }: { navigation: FilterNavigation; refreshVersion: number; onOpenInvestigation: (id: string) => void }) {
+  const [summary, setSummary] = useState<RuntimeInvestigationSummary | null>(null);
+  const [investigations, setInvestigations] = useState<RuntimeInvestigation[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    setError(null);
+    try {
+      const [summaryResult, caseResult] = await Promise.all([
+        api.investigationSummary(),
+        api.investigations({ limit: 500 }),
+      ]);
+      setSummary(summaryResult);
+      setInvestigations(caseResult.items);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to load investigation casework");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+  useEffect(() => { void load(); }, [load, refreshVersion]);
+
+  const search = navigation.values.q ?? "";
+  const status = (navigation.values.status ?? "all") as InvestigationStatus | "all";
+  const priority = (navigation.values.priority ?? "all") as InvestigationPriority | "all";
+  const ownership = (navigation.values.ownership ?? "all") as "all" | "assigned" | "unassigned";
+  const filtered = useMemo(() => filterInvestigations(investigations, {
+    query: search, status, priority, ownership,
+  }), [investigations, ownership, priority, search, status]);
+
+  if (loading && !summary) return <LoadingState />;
+  if (error && !summary) return <ErrorState message={error} onRetry={load} subject="investigation casework" />;
+  const metrics = summary ?? { total: 0, by_status: {}, active_by_priority: {}, unassigned_active: 0 };
+  const urgent = (metrics.active_by_priority.critical ?? 0) + (metrics.active_by_priority.high ?? 0);
+
+  return <div className="page-stack casework-page">
+    <section className="page-intro"><div><span className="eyebrow">ANALYST CASEWORK</span><h2>Move evidence-backed detections through accountable investigation.</h2><p>Cases preserve ownership, triage state, linked detections, and immutable history. They do not change a detection or declare an incident.</p></div><div className="result-count"><strong>{metrics.total}</strong><span>retained cases</span><small>{metrics.by_status.in_progress ?? 0} actively investigated</small></div></section>
+    <section className="runtime-metric-grid">
+      <RuntimeMetric icon={ClipboardList} tone="total" label="Active cases" value={metrics.total - (metrics.by_status.closed ?? 0)} detail={`${metrics.by_status.closed ?? 0} closed`} />
+      <RuntimeMetric icon={CircleAlert} tone="failures" label="Critical or high" value={urgent} detail="active triage priority" />
+      <RuntimeMetric icon={UserCheck} tone="providers" label="Assigned" value={Math.max(0, metrics.total - (metrics.by_status.closed ?? 0) - metrics.unassigned_active)} detail="active analyst ownership" />
+      <RuntimeMetric icon={Clock3} tone="recent" label="Unassigned" value={metrics.unassigned_active} detail="active cases awaiting ownership" />
+    </section>
+    <section className="panel casework-panel">
+      <div className="filterbar">
+        <label className="search-field"><Search size={18} /><input value={search} onChange={(event) => navigation.set("q", event.target.value, "", "replace")} placeholder="Search case, detection, or rule…" /></label>
+        <label className="select-field"><ListFilter size={16} /><select value={status} onChange={(event) => navigation.set("status", event.target.value, "all")}><option value="all">All statuses</option><option value="open">Open</option><option value="in_progress">In progress</option><option value="monitoring">Monitoring</option><option value="closed">Closed</option></select></label>
+        <label className="select-field"><CircleAlert size={16} /><select value={priority} onChange={(event) => navigation.set("priority", event.target.value, "all")}><option value="all">All priorities</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option></select></label>
+        <label className="select-field"><UserCheck size={16} /><select value={ownership} onChange={(event) => navigation.set("ownership", event.target.value, "all")}><option value="all">Any ownership</option><option value="assigned">Assigned</option><option value="unassigned">Unassigned</option></select></label>
+        {(search || status !== "all" || priority !== "all" || ownership !== "all") && <button className="clear-button" onClick={() => navigation.clear(["q", "status", "priority", "ownership"])}>Reset</button>}
+      </div>
+      {error && <p className="casework-inline-error"><CircleAlert /> {error}</p>}
+      <div className="casework-table" role="table" aria-label="AI security investigation cases">
+        <div className="casework-table-head" role="row"><span>Case</span><span>Priority</span><span>Status</span><span>Owner</span><span>Evidence</span><span>Updated</span><span /></div>
+        {filtered.map((item) => <InvestigationRow key={item.id} item={item} onClick={() => onOpenInvestigation(item.id)} />)}
+        {filtered.length === 0 && <div className="empty-state"><ClipboardList /><strong>{investigations.length === 0 ? "No investigation cases have been opened" : "No cases match these filters"}</strong><span>{investigations.length === 0 ? "Open a runtime detection and start casework from its Investigation tab." : "Reset the filters to see the full case queue."}</span></div>}
+      </div>
+    </section>
+    <p className="fixture-note"><ShieldCheck size={15} /> Case state, evidence conclusions, incident declaration, and provider response remain separate control planes.</p>
+  </div>;
+}
+
+function InvestigationRow({ item, onClick }: { item: RuntimeInvestigation; onClick: () => void }) {
+  return <button className="casework-table-row" role="row" onClick={onClick}>
+    <span className="casework-title-cell"><span className="asset-icon teal"><ClipboardList /></span><span><strong>{item.title}</strong><small>{item.primary_detection_title}</small><code>{item.primary_detection_rule_uid}</code></span></span>
+    <span><span className={`severity-badge ${item.priority}`}>{titleCase(item.priority)}</span></span>
+    <span><span className={`finding-state ${item.status}`}>{titleCase(item.status)}</span></span>
+    <span className="casework-owner"><strong>{item.owner_user_id ? "Assigned" : "Unassigned"}</strong><small>{item.owner_user_id ? "Analyst owned" : "Needs owner"}</small></span>
+    <span className="casework-evidence-count"><strong>{item.detection_count}</strong> {item.detection_count === 1 ? "detection" : "detections"}<small>{item.event_count} audit events</small></span>
+    <span>{formatTime(item.updated_at)}</span><span><ChevronRight size={17} /></span>
+  </button>;
+}
+
+function InvestigationDrawer({ investigationId, detections, tab, onTab, onClose, onOpenDetection, onChanged, canWrite }: { investigationId: string; detections: RuntimeDetection[]; tab: InvestigationDetailTab; onTab: (tab: string) => void; onClose: () => void; onOpenDetection: (id: string) => void; onChanged: () => void; canWrite: boolean }) {
+  const [detail, setDetail] = useState<RuntimeInvestigationDetail | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const loadDetail = useCallback(() => {
+    setDetail(null); setError(null);
+    api.investigation(investigationId).then(setDetail).catch((cause) => setError(cause instanceof Error ? cause.message : "Unable to load investigation case"));
+  }, [investigationId]);
+  useEffect(() => { loadDetail(); }, [loadDetail]);
+  const acceptUpdate = useCallback((updated: RuntimeInvestigationDetail) => {
+    setDetail(updated);
+    onChanged();
+  }, [onChanged]);
+
+  return <div className="drawer-layer"><button className="drawer-scrim" onClick={onClose} aria-label="Close investigation case" /><aside className="resource-drawer casework-drawer" aria-label="Investigation case detail">
+    {!detail && !error ? <LoadingState compact /> : error ? <ErrorState message={error} subject="investigation case" /> : detail && <>
+      <div className="drawer-header casework-drawer-header"><button className="drawer-close" onClick={onClose}><X /></button><span className="asset-icon large teal"><ClipboardList /></span><div><span>INVESTIGATION CASE</span><h2>{detail.title}</h2><p>Version {detail.version} · opened {formatTime(detail.created_at)}</p></div><span className={`severity-badge ${detail.priority}`}>{titleCase(detail.priority)}</span></div>
+      <div className="finding-summary-strip"><span className={`finding-state ${detail.status}`}>{titleCase(detail.status)}</span><span><strong>{detail.owner_user_id ? "Assigned" : "Unassigned"}</strong> ownership</span><span><strong>{detail.detection_count}</strong> linked detections</span><span><strong>{detail.events.length}</strong> retained events</span><span>Updated <strong>{formatTime(detail.updated_at)}</strong></span></div>
+      <div className="drawer-tabs">{(["overview", "detections", "history"] as const).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => onTab(item)}>{titleCase(item)}{item === "detections" && <small>{detail.detection_count}</small>}{item === "history" && <small>{detail.events.length}</small>}</button>)}</div>
+      <div className="drawer-content">{tab === "overview" ? <InvestigationOverview detail={detail} canWrite={canWrite} onUpdated={acceptUpdate} /> : tab === "detections" ? <InvestigationDetections detail={detail} detections={detections} canWrite={canWrite} onUpdated={acceptUpdate} onOpenDetection={onOpenDetection} /> : <InvestigationHistory detail={detail} />}</div>
+    </>}
+  </aside></div>;
+}
+
+function InvestigationOverview({ detail, canWrite, onUpdated }: { detail: RuntimeInvestigationDetail; canWrite: boolean; onUpdated: (detail: RuntimeInvestigationDetail) => void }) {
+  const [title, setTitle] = useState(detail.title);
+  const [summary, setSummary] = useState(detail.summary);
+  const [status, setStatus] = useState<InvestigationStatus>(detail.status);
+  const [priority, setPriority] = useState<InvestigationPriority>(detail.priority);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    setTitle(detail.title); setSummary(detail.summary); setStatus(detail.status); setPriority(detail.priority);
+  }, [detail.id, detail.priority, detail.status, detail.summary, detail.title, detail.version]);
+  const dirty = title.trim() !== detail.title || summary.trim() !== detail.summary || status !== detail.status || priority !== detail.priority;
+
+  async function reconcileConflict(cause: unknown, fallback: string) {
+    if (cause instanceof ApiError && cause.status === 409) {
+      const current = await api.investigation(detail.id);
+      onUpdated(current);
+      setError("Another analyst changed this case. The latest version has been loaded; review it before saving again.");
+      return;
+    }
+    setError(cause instanceof Error ? cause.message : fallback);
+  }
+
+  async function save() {
+    if (!dirty || !title.trim()) return;
+    setBusy(true); setError(null);
+    try {
+      const updated = await api.updateInvestigation(detail.id, {
+        expected_version: detail.version,
+        title: title.trim(), summary: summary.trim(), status, priority,
+      });
+      onUpdated(updated);
+    } catch (cause) {
+      await reconcileConflict(cause, "Unable to update investigation case");
+    } finally { setBusy(false); }
+  }
+
+  async function changeOwner(assignToSelf: boolean) {
+    setBusy(true); setError(null);
+    try {
+      onUpdated(await api.updateInvestigation(detail.id, {
+        expected_version: detail.version, assign_to_self: assignToSelf,
+      }));
+    } catch (cause) {
+      await reconcileConflict(cause, "Unable to change investigation owner");
+    } finally { setBusy(false); }
+  }
+
+  return <div className="detail-stack casework-overview">
+    <div className="casework-control-boundary"><ShieldCheck /><span><strong>Casework records analyst decisions without rewriting evidence</strong><p>Closing this case does not resolve its detection. Response authorization and provider execution remain separate.</p></span></div>
+    {!canWrite && <div className="casework-readonly"><CircleHelp /> Organization members can review cases; only administrators can change casework.</div>}
+    <DetailSection title="Triage and ownership"><div className="casework-triage-grid">
+      <label><span>Status</span><select disabled={!canWrite || busy} value={status} onChange={(event) => setStatus(event.target.value as InvestigationStatus)}><option value="open">Open</option><option value="in_progress">In progress</option><option value="monitoring">Monitoring</option><option value="closed">Closed</option></select></label>
+      <label><span>Priority</span><select disabled={!canWrite || busy} value={priority} onChange={(event) => setPriority(event.target.value as InvestigationPriority)}><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option></select></label>
+      <div className="casework-assignment"><span>Ownership</span><strong>{detail.owner_user_id ? "Assigned to an analyst" : "Unassigned"}</strong>{canWrite && <button disabled={busy} className="secondary-action" onClick={() => changeOwner(!detail.owner_user_id)}>{detail.owner_user_id ? "Return to queue" : "Assign to me"}</button>}</div>
+    </div></DetailSection>
+    <DetailSection title="Case record"><div className="casework-edit-form"><label><span>Title</span><input disabled={!canWrite || busy} value={title} maxLength={180} onChange={(event) => setTitle(event.target.value)} /></label><label><span>Summary</span><textarea disabled={!canWrite || busy} value={summary} maxLength={4000} onChange={(event) => setSummary(event.target.value)} placeholder="Record the bounded investigation objective and current interpretation…" /></label>{canWrite && <div className="casework-form-actions"><small>{summary.length}/4000</small><button className="primary-action" disabled={busy || !dirty || !title.trim()} onClick={save}>{busy ? <RefreshCw className="spin" /> : <Check />}{busy ? "Saving…" : "Save case"}</button></div>}</div></DetailSection>
+    {error && <p className="casework-inline-error"><CircleAlert /> {error}</p>}
+    <DetailSection title="Primary detection"><button className="casework-primary-detection" disabled><span className={`severity-badge ${detail.primary_detection.severity}`}>{titleCase(detail.primary_detection.severity)}</span><span><strong>{detail.primary_detection.title}</strong><small>{detail.primary_detection.rule_uid} · {Math.round(detail.primary_detection.confidence * 100)}% confidence</small></span></button></DetailSection>
+  </div>;
+}
+
+function InvestigationDetections({ detail, detections, canWrite, onUpdated, onOpenDetection }: { detail: RuntimeInvestigationDetail; detections: RuntimeDetection[]; canWrite: boolean; onUpdated: (detail: RuntimeInvestigationDetail) => void; onOpenDetection: (id: string) => void }) {
+  const candidates = useMemo(() => availableSupportingDetections(detections, detail), [detail, detections]);
+  const [selected, setSelected] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function linkDetection() {
+    if (!selected) return;
+    setBusy(true); setError(null);
+    try {
+      onUpdated(await api.linkInvestigationDetection(detail.id, selected, detail.version));
+      setSelected("");
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.status === 409) {
+        onUpdated(await api.investigation(detail.id));
+        setError("The case changed before this detection was linked. The latest version is loaded; try again.");
+      } else setError(cause instanceof Error ? cause.message : "Unable to link supporting detection");
+    } finally { setBusy(false); }
+  }
+
+  const linked = [detail.primary_detection, ...detail.supporting_detections];
+  return <div className="detail-stack">
+    <div className="evidence-principle"><Link2 /><div><strong>{linked.length} exact detection {linked.length === 1 ? "record" : "records"}</strong><p>Linkage groups related conclusions for analysis. It does not merge their evidence or change their individual states.</p></div></div>
+    {canWrite && <div className="casework-link-form"><label><span>Add supporting detection</span><select value={selected} disabled={busy || candidates.length === 0} onChange={(event) => setSelected(event.target.value)}><option value="">{candidates.length ? "Select an evaluated detection" : "No additional detections available"}</option>{candidates.map((item) => <option key={item.id} value={item.id}>{titleCase(item.severity)} · {item.title}</option>)}</select></label><button className="primary-action" disabled={busy || !selected} onClick={linkDetection}>{busy ? <RefreshCw className="spin" /> : <Plus />}{busy ? "Linking…" : "Link detection"}</button></div>}
+    {error && <p className="casework-inline-error"><CircleAlert /> {error}</p>}
+    <DetailSection title="Detection evidence set"><div className="casework-detection-list">{linked.map((item) => <button key={item.id} onClick={() => onOpenDetection(item.id)}><span className={`severity-badge ${item.severity}`}>{titleCase(item.severity)}</span><span><small>{titleCase(item.role)} detection · {titleCase(item.state)}</small><strong>{item.title}</strong><code>{item.rule_uid}</code></span><span><em>{Math.round(item.confidence * 100)}%</em><small>confidence</small></span><ChevronRight /></button>)}</div></DetailSection>
+  </div>;
+}
+
+function InvestigationHistory({ detail }: { detail: RuntimeInvestigationDetail }) {
+  return <div className="detail-stack">
+    <div className="evidence-principle"><History /><div><strong>Append-only analyst history</strong><p>Events record state transitions and linkage without copying analyst free text into the audit trail.</p></div></div>
+    {detail.events_truncated && <p className="casework-inline-error"><CircleAlert /> Only the 200 most recent events are retained in this view.</p>}
+    <DetailSection title="Case chronology"><div className="casework-history">{detail.events.map((event) => {
+      const presentation = investigationEventPresentation(event);
+      return <div key={event.id}><span className="investigation-timeline-icon response"><History /></span><span><small>{formatTime(event.created_at)} · workspace analyst</small><strong>{presentation.title}</strong><p>{presentation.detail}</p></span><em>event {event.id}</em></div>;
+    })}</div></DetailSection>
+  </div>;
+}
+
+function DetectionCaseworkControl({ detection, canWrite, onOpenInvestigation }: { detection: RuntimeDetectionDetail; canWrite: boolean; onOpenInvestigation: (id: string) => void }) {
+  const [investigation, setInvestigation] = useState<RuntimeInvestigation | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    try {
+      const result = await api.investigations({ primaryDetectionId: detection.id, limit: 1 });
+      setInvestigation(activeInvestigationForDetection(result.items, detection.id));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to load linked casework");
+    } finally { setLoading(false); }
+  }, [detection.id]);
+  useEffect(() => { void load(); }, [load]);
+
+  async function createCase() {
+    setBusy(true); setError(null);
+    try {
+      const created = await api.createInvestigation({ detection_id: detection.id, assign_to_self: true });
+      onOpenInvestigation(created.id);
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.status === 409) await load();
+      setError(cause instanceof Error ? cause.message : "Unable to open investigation case");
+    } finally { setBusy(false); }
+  }
+
+  return <div className="detection-casework-control"><span className="investigation-hero-icon"><ClipboardList /></span><div><span>PERSISTENT CASEWORK</span><strong>{loading ? "Checking case state…" : investigation ? "Active investigation case" : "No active case"}</strong><p>{investigation ? `${titleCase(investigation.status)} · ${titleCase(investigation.priority)} priority · ${investigation.owner_user_id ? "assigned" : "unassigned"}` : "Open a durable case when this detection requires ownership, triage, and an auditable analyst history."}</p>{error && <small>{error}</small>}</div>{investigation ? <button className="secondary-action investigation-export" onClick={() => onOpenInvestigation(investigation.id)}><ClipboardList />Open case</button> : canWrite ? <button className="secondary-action investigation-export" disabled={loading || busy} onClick={createCase}>{busy ? <RefreshCw className="spin" /> : <Plus />}{busy ? "Opening…" : "Open case"}</button> : <em>Admin required</em>}</div>;
+}
+
+function RuntimeDetectionDrawer({ detectionId, evaluations, tab, onTab, onClose, onOpenActivity, onOpenAsset, onOpenInvestigation, canWrite }: { detectionId: string; evaluations: RuntimeDetectionEvaluation[]; tab: DetectionDetailTab; onTab: (tab: string) => void; onClose: () => void; onOpenActivity: (id: string) => void; onOpenAsset: (id: string) => void; onOpenInvestigation: (id: string) => void; canWrite: boolean }) {
   const [detail, setDetail] = useState<RuntimeDetectionDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const loadDetail = useCallback(() => {
@@ -2727,7 +2995,7 @@ function RuntimeDetectionDrawer({ detectionId, evaluations, tab, onTab, onClose,
       <div className="drawer-header detection-drawer-header"><button className="drawer-close" onClick={onClose}><X /></button><span className="asset-icon large coral"><Gauge /></span><div><span>BEHAVIOR DETECTION</span><h2>{detail.title}</h2><p>{detail.rule_uid}</p></div><span className={`severity-badge ${detail.severity}`}>{titleCase(detail.severity)}</span></div>
       <div className="finding-summary-strip"><span className={`finding-state ${detail.state}`}>{titleCase(detail.state)}</span><span><strong>{Math.round(detail.confidence * 100)}%</strong> evidence confidence</span><span><strong>{detail.activities.length}</strong> activities</span><span><strong>{detail.assets.length}</strong> exact assets</span><span>Last seen <strong>{formatTime(detail.last_seen_at)}</strong></span></div>
       <div className="drawer-tabs">{(["overview", "investigation", "evidence"] as const).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => onTab(item)}>{titleCase(item)}{item === "evidence" && <small>{detail.activities.length + detail.assets.length}</small>}</button>)}</div>
-      <div className="drawer-content">{tab === "overview" ? <RuntimeDetectionOverview detail={detail} onOpenAsset={onOpenAsset} canWrite={canWrite} onChanged={loadDetail} /> : tab === "investigation" ? <RuntimeDetectionInvestigation detail={detail} evaluation={evaluations.find((item) => item.rule_uid === detail.rule_uid) ?? null} onOpenActivity={onOpenActivity} onOpenAsset={onOpenAsset} /> : <RuntimeDetectionEvidence detail={detail} onOpenActivity={onOpenActivity} onOpenAsset={onOpenAsset} />}</div>
+      <div className="drawer-content">{tab === "overview" ? <RuntimeDetectionOverview detail={detail} onOpenAsset={onOpenAsset} canWrite={canWrite} onChanged={loadDetail} /> : tab === "investigation" ? <RuntimeDetectionInvestigation detail={detail} evaluation={evaluations.find((item) => item.rule_uid === detail.rule_uid) ?? null} onOpenActivity={onOpenActivity} onOpenAsset={onOpenAsset} onOpenInvestigation={onOpenInvestigation} canWrite={canWrite} /> : <RuntimeDetectionEvidence detail={detail} onOpenActivity={onOpenActivity} onOpenAsset={onOpenAsset} />}</div>
     </>}
   </aside></div>;
 }
@@ -2781,7 +3049,7 @@ function RuntimeResponsePanel({ detail, canWrite, onChanged }: { detail: Runtime
   </div></DetailSection>;
 }
 
-function RuntimeDetectionInvestigation({ detail, evaluation, onOpenActivity, onOpenAsset }: { detail: RuntimeDetectionDetail; evaluation: RuntimeDetectionEvaluation | null; onOpenActivity: (id: string) => void; onOpenAsset: (id: string) => void }) {
+function RuntimeDetectionInvestigation({ detail, evaluation, onOpenActivity, onOpenAsset, onOpenInvestigation, canWrite }: { detail: RuntimeDetectionDetail; evaluation: RuntimeDetectionEvaluation | null; onOpenActivity: (id: string) => void; onOpenAsset: (id: string) => void; onOpenInvestigation: (id: string) => void; canWrite: boolean }) {
   const packet = useMemo(() => buildRuntimeInvestigationPacket(detail, evaluation, new Date().toISOString()), [detail, evaluation]);
   const authorityLabel = packet.authority.state === "complete" ? "Complete" : packet.authority.state === "not_supported" ? "Not supported" : titleCase(packet.authority.state);
 
@@ -2797,6 +3065,7 @@ function RuntimeDetectionInvestigation({ detail, evaluation, onOpenActivity, onO
   }
 
   return <div className="detail-stack investigation-workbench">
+    <DetectionCaseworkControl detection={detail} canWrite={canWrite} onOpenInvestigation={onOpenInvestigation} />
     <div className={`investigation-hero ${packet.authority.state}`}>
       <span className="investigation-hero-icon">{packet.authority.state === "complete" ? <ShieldCheck /> : <CircleAlert />}</span>
       <div><span>DECISION AUTHORITY</span><strong>{authorityLabel} rule evaluation</strong><p>{packet.authority.detail ?? "The rule evaluated its required evidence without a recorded coverage limitation."}</p></div>

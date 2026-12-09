@@ -666,6 +666,7 @@ export const api = {
   investigations: (filters: {
     status?: InvestigationStatus;
     priority?: InvestigationPriority;
+    primaryDetectionId?: string;
     limit?: number;
     offset?: number;
   } = {}) => {
@@ -674,6 +675,7 @@ export const api = {
     query.set("offset", String(filters.offset ?? 0));
     if (filters.status) query.set("status", filters.status);
     if (filters.priority) query.set("priority", filters.priority);
+    if (filters.primaryDetectionId) query.set("primary_detection_id", filters.primaryDetectionId);
     return request<{ items: RuntimeInvestigation[]; limit: number; offset: number }>(
       `/v1/investigations?${query.toString()}`,
     );

@@ -45,6 +45,13 @@ test("runtime investigation surfaces preserve dark-mode evidence and authority s
   assert.match(styles, /\.investigation-response-boundary \{[\s\S]*?background: var\(--color-role-status-low-subtle\)/);
 });
 
+test("persistent casework uses theme-aware queue and control surfaces", () => {
+  assert.match(styles, /\.casework-table-row \{[\s\S]*?background: var\(--color-role-surface-container-default\)/);
+  assert.match(styles, /\.casework-control-boundary,[\s\S]*?background: var\(--color-role-status-low-subtle\)/);
+  assert.match(styles, /\.casework-edit-form textarea,[\s\S]*?background: var\(--color-role-surface-component-default\)/);
+  assert.match(styles, /\.detection-casework-control \{[\s\S]*?background: var\(--color-role-surface-container-inverse\)/);
+});
+
 test("ships Denali's favicon from the public root", () => {
   assert.match(index, /<link rel="icon" href="\/favicon\.ico" sizes="any" \/>/);
   assert.ok(favicon.byteLength > 0);

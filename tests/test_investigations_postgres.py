@@ -155,6 +155,15 @@ def test_investigation_casework_is_tenant_scoped_versioned_and_append_only() -> 
 
     assert repository.get_investigation(other_tenant_id, investigation_id) is None
     assert repository.list_investigations(tenant_id)[0]["detection_count"] == 2
+    assert str(
+        repository.list_investigations(tenant_id, primary_detection_id=primary_id)[0]["id"]
+    ) == investigation_id
+    assert repository.list_investigations(
+        tenant_id, primary_detection_id=other_detection_id
+    ) == []
+    assert repository.list_investigations(
+        other_tenant_id, primary_detection_id=primary_id
+    ) == []
     assert repository.list_investigations(other_tenant_id) == []
     assert repository.investigation_summary(tenant_id) == {
         "total": 1,

@@ -1453,6 +1453,7 @@ class PostgresInventoryRepository:
         *,
         status: str | None = None,
         priority: str | None = None,
+        primary_detection_id: str | None = None,
         limit: int = 100,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
@@ -1488,6 +1489,7 @@ class PostgresInventoryRepository:
                 WHERE investigation.tenant_id = %s::uuid
                   AND (%s::text IS NULL OR investigation.status = %s::text)
                   AND (%s::text IS NULL OR investigation.priority = %s::text)
+                  AND (%s::uuid IS NULL OR investigation.primary_detection_id = %s::uuid)
                 ORDER BY
                   CASE investigation.status
                     WHEN 'open' THEN 0 WHEN 'in_progress' THEN 1
@@ -1498,7 +1500,17 @@ class PostgresInventoryRepository:
                   investigation.updated_at DESC, investigation.id
                 LIMIT %s OFFSET %s
                 """,
-                (tenant_id, status, status, priority, priority, limit, offset),
+                (
+                    tenant_id,
+                    status,
+                    status,
+                    priority,
+                    priority,
+                    primary_detection_id,
+                    primary_detection_id,
+                    limit,
+                    offset,
+                ),
             ).fetchall()
         return [dict(row) for row in rows]
 
