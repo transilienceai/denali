@@ -90,7 +90,8 @@ detections should appear:
 4. **High — enforcement telemetry contradiction.** One OCSF record says allowed while its status
    says failure; Denali refuses to turn contradictory evidence into assurance.
 5. **Critical — runtime access absent from effective policy.** A successful request to
-   `exfil-shadow.example` matches no allowed endpoint, binary, and method combination.
+   the previously blocked `export-blocked.example` route matches no allowed endpoint, binary,
+   and method combination.
 
 Narration:
 

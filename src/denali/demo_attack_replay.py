@@ -331,8 +331,8 @@ def _events(stage: str, scenario_id: str, start: datetime) -> list[dict[str, Any
                     action="Allowed",
                     status="Success",
                     disposition="Allowed",
-                    destination="exfil-shadow.example",
-                    process="/usr/bin/curl",
+                    destination="export-blocked.example",
+                    process="/usr/local/bin/anna",
                     method="POST",
                 ),
                 _event(

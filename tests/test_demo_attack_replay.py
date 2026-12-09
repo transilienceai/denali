@@ -60,6 +60,28 @@ def test_escape_stage_contains_conclusive_safe_demo_signals(tmp_path) -> None:
         "success",
         "failure",
     }
+    denied_paths = {
+        (
+            item.attributes["process_name"],
+            item.attributes["destination_domain"],
+        )
+        for item in evidence.activity.activities
+        if item.attributes.get("action") == "Denied"
+    }
+    changed_successes = [
+        item
+        for item in evidence.activity.activities
+        if item.outcome.value == "success"
+        and (
+            item.attributes["process_name"],
+            item.attributes["destination_domain"],
+        )
+        not in denied_paths
+        and item.attributes["destination_domain"] != "api.hubapi.com"
+    ]
+    assert [item.source_uid for item in changed_successes] == [
+        "denali-replay:anna-sales-demo:alternate-path-success"
+    ]
 
 
 def test_replay_refuses_implicit_ingestion_and_production_target(monkeypatch) -> None:
