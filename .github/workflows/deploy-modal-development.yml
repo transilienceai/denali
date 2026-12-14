@@ -70,6 +70,10 @@ jobs:
         working-directory: web
 
   deploy:
+    # Short-lived identity is limited to this protected development deploy job.
+    permissions:
+      contents: read
+      id-token: write
     needs: verify
     runs-on: ubuntu-latest
     environment:

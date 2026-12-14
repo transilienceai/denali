@@ -20,6 +20,9 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
+from development_web_oidc import HEADER as DEVELOPMENT_OIDC_HEADER
+from development_web_oidc import OIDCFailure, obtain_token
+from development_web_oidc import configuration as oidc_configuration
 from modal_deployment_targets import EXECUTION_MODES, WORKSPACES, deployment_target
 
 REQUEST_TIMEOUT_SECONDS = 25
@@ -28,6 +31,10 @@ OPENAPI_LIMIT_BYTES = 4 * 1024 * 1024
 READINESS_ATTEMPTS = 7
 READINESS_DELAY_SECONDS = 5
 READINESS_RETRY_STATUSES = frozenset({401, 404, 502, 503, 504})
+DEVELOPMENT_AUTHENTICATION_HEADERS = frozenset({
+    DEVELOPMENT_OIDC_HEADER, "x-vercel-protection-bypass",
+})
+DEVELOPMENT_WEB_PROBE_PATHS = frozenset({"/api/healthz", "/api/v1/context"})
 ORIGINS = {
     environment: tuple(deployment_target(environment)[key] for key in (
         "modal_origin", "web_origin",
@@ -90,6 +97,22 @@ def deployment_identity(
     }
 
 
+def development_web_preflight(
+    environment: str, execution_mode: str, web_origin: str, values: Mapping[str, str],
+    revision: str | None,
+) -> bool:
+    """Require protected GitHub workflow identity only for active dev web probes."""
+    if environment != "development" or execution_mode != "active":
+        return False
+    if web_origin != ORIGINS["development"][1]:
+        raise SmokeFailure("unreviewed development web authentication origin")
+    try:
+        oidc_configuration(values, revision or "")
+    except OIDCFailure as error:
+        raise SmokeFailure(str(error)) from None
+    return True
+
+
 def get(
     origin: str, path: str, headers: Mapping[str, str], limit: int, *,
     timeout_seconds: float = REQUEST_TIMEOUT_SECONDS,
@@ -98,6 +121,10 @@ def get(
     if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float)) \
             or not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
         raise SmokeFailure("request timed out within its metadata deadline")
+    if any(name.casefold() in DEVELOPMENT_AUTHENTICATION_HEADERS for name in headers) and (
+        origin != ORIGINS["development"][1] or path not in DEVELOPMENT_WEB_PROBE_PATHS
+    ):
+        raise SmokeFailure("unreviewed development web authentication destination")
     timeout_seconds = min(timeout_seconds, REQUEST_TIMEOUT_SECONDS)
     hostname = urlsplit(origin).hostname
     connection = http.client.HTTPSConnection(
@@ -170,11 +197,16 @@ def check(
     include_development_routes: bool = False,
     request: Callable[[str, str, Mapping[str, str], int], Response] = get,
     pause: Callable[[float], None] = time.sleep,
+    request_web_token: Callable[[Mapping[str, str], str], str] = obtain_token,
 ) -> list[str]:
     proxy_headers = configuration(
         environment, modal_origin, web_origin, values, workspace=workspace,
     )
     identity = deployment_identity(environment, workspace, execution_mode, expected_revision)
+    needs_web_identity = development_web_preflight(
+        environment, execution_mode, web_origin, values, expected_revision,
+    )
+    web_headers: dict[str, str] = {}
     if include_development_routes and environment != "development":
         raise SmokeFailure("development route check requires the development environment")
     probes = [
@@ -184,8 +216,9 @@ def check(
     ]
     if execution_mode == "active":
         probes.extend([
-            ("same-origin health", web_origin, "/api/healthz", {}, 200, "health"),
-            ("Clerk same-origin boundary", web_origin, "/api/v1/context", {}, 401, "clerk"),
+            ("same-origin health", web_origin, "/api/healthz", web_headers, 200, "health"),
+            ("Clerk same-origin boundary", web_origin, "/api/v1/context",
+             web_headers, 401, "clerk"),
         ])
     if include_development_routes:
         probes.append((
@@ -196,6 +229,12 @@ def check(
     for label, origin, path, headers, expected_status, kind in probes:
         limit = OPENAPI_LIMIT_BYTES if kind == "openapi" else METADATA_LIMIT_BYTES
         try:
+            if needs_web_identity and origin == web_origin and not web_headers:
+                # Mint only after direct Modal checks, immediately before the two
+                # fixed web probes. Retain the short-lived token in memory only.
+                web_headers[DEVELOPMENT_OIDC_HEADER] = request_web_token(
+                    values, identity["revision"],
+                )
             for attempt in range(READINESS_ATTEMPTS):
                 response = request(origin, path, headers, limit)
                 awaiting_identity = False
@@ -235,7 +274,7 @@ def check(
                 "paths", {}
             ):
                 raise SmokeFailure("shared-connections route is absent from deployed OpenAPI")
-        except SmokeFailure as error:
+        except (SmokeFailure, OIDCFailure) as error:
             raise SmokeFailure(f"{label}: {error}") from None
         except Exception:
             raise SmokeFailure(f"{label}: request failed before a verified response") from None
@@ -261,6 +300,10 @@ def main(arguments: list[str] | None = None) -> int:
             configuration(
                 options.environment, options.modal_origin, options.web_origin, os.environ,
                 workspace=options.workspace,
+            )
+            development_web_preflight(
+                options.environment, options.execution_mode, options.web_origin, os.environ,
+                options.expected_revision,
             )
             if options.expected_revision is not None:
                 deployment_identity(
