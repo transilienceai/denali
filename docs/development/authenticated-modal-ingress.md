@@ -57,3 +57,62 @@ If ingress acceptance fails, stop at the failed check. Do not restore public
 Modal endpoints or change the environment's unauthenticated-URL policy as a
 rollback shortcut. Restore the matching credential or fix the reviewed routing
 configuration instead.
+
+## Protected development smoke checks
+
+Keep Vercel Authentication enabled. Active development smoke checks use a
+short-lived GitHub Actions OIDC token rather than a persistent project-wide
+bypass key. Only the protected `denali-dev` deploy job has `id-token: write`;
+verification jobs, production and standby do not request this token.
+
+The operator-managed Vercel Trusted Source must restrict the destination to the
+custom environment `denali-dev` and require these claims:
+
+| Field | Required value |
+| --- | --- |
+| Issuer | `https://token.actions.githubusercontent.com` |
+| Audience | `https://denali-dev.transilience.cloud` |
+| `repository` | `transilienceai/denali` |
+| `ref` | `refs/heads/dev` |
+| `environment` | `denali-dev` |
+| `workflow_ref` | `transilienceai/denali/.github/workflows/deploy-modal-development.yml@refs/heads/dev` |
+
+`development_web_oidc.py` accepts the GitHub runner's injected HTTPS endpoint
+only under `*.actions.githubusercontent.com`, adds the fixed audience, and makes
+one GET with the runner request credential. The request has a 10-second absolute
+deadline and a 64-KiB response limit; it follows no redirects or environment
+proxies. A local preflight validates runner identity without minting a token.
+The returned JWT must have the exact claims above, immutable repository/owner
+IDs, the checked-out release SHA, and a short valid lifetime. These are local
+claim checks on GitHub's authenticated HTTPS response; **Vercel verifies the JWT
+signature** against its trusted issuer. No token is printed, persisted or placed
+in a URL, query string, browser bundle or build output.
+
+After the direct Modal checks pass, the helper mints once and sends
+`x-vercel-trusted-oidc-idp-token` only on
+`https://denali-dev.transilience.cloud/api/healthz` and `/api/v1/context`.
+The development CDN rewrite removes that header before forwarding `/api/*` to
+Modal. It defensively also removes `x-vercel-protection-bypass` and
+`x-vercel-set-bypass-cookie`. No cookies are requested. Modal probes keep only
+the dedicated Modal pair; production output and application authorization are
+unchanged. Requests follow no redirects.
+
+The assertions remain health `200` with the exact deployment identity and
+context `401` from Clerk with a Bearer challenge. Vercel's own `401`, rejected or
+expired OIDC, a redirect, missing runner credentials, or a wrong release identity
+fails closed. This does not prove provider access, collection or scan results.
+Standby performs direct staging checks only and never claims public acceptance.
+Local active-dev deployment cannot replace the protected GitHub workflow.
+
+Roll out routing first while dev remains standby. Verify the reviewed Vercel
+deployment contains all three header-delete transforms before an active workflow
+sends OIDC. Then configure the exact Trusted Source, set the existing protected
+execution-mode variable to active, and dispatch the normal development workflow
+at the exact merged dev SHA. Do not change production settings or lower
+protection. If active acceptance fails, return the protected mode to standby and
+run the same guarded release path; SQL migrations are not reversed. Remove only
+the specific development Trusted Source if revoking its access is necessary.
+
+References: [GitHub OIDC](https://docs.github.com/en/actions/reference/security/oidc),
+[GitHub runner communication requirements](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#communication-requirements-for-github-hosted-runners),
+[Vercel Trusted Sources](https://vercel.com/changelog/trusted-sources-for-deployment-protection).

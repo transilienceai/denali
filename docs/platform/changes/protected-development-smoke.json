@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "product": "denali",
+  "change": "no_external_change",
+  "reason": "Authenticate the existing fixed development web smoke checks with short-lived protected-workflow OIDC through Vercel Trusted Sources and strip authentication headers before Modal. Preserve existing health, Clerk, tenant, provider and CLI/MCP capability contracts; production route output is unchanged.",
+  "capabilities": [],
+  "contract_files": [],
+  "documentation_files": [],
+  "test_files": [],
+  "cli": {"impact": "none", "reason": "This is a development deployment smoke authentication fix; no CLI commands, schemas or scopes change."},
+  "gateway": {"impact": "none", "reason": "No gateway receiver or adapter changes; production origins and application authorization remain unchanged."}
+}

@@ -45,7 +45,7 @@ const development = "https://transilience-denali-dev--denali-dev-api.modal.run";
 const secretNames = ["DENALI_MODAL_API_PROXY_KEY", "DENALI_MODAL_API_PROXY_SECRET"];
 
 test("compiled transport overwrites client Modal headers without replacing application authorization", () => {
-  const route = apiIngressRewrite();
+  const route = apiIngressRewrite({ VERCEL_ENV: "production", MODAL_API_ORIGIN: production });
   assert.deepEqual(route.transforms, secretNames.map((name, index) => ({
     type: "request.headers",
     op: "set",
@@ -62,6 +62,24 @@ test("compiled transport overwrites client Modal headers without replacing appli
   assert.equal(JSON.stringify(config).includes('"response.headers"'), false);
   assert.equal(JSON.stringify(config).toLowerCase().includes('"authorization"'), false);
   assert.equal(config.functions, undefined);
+});
+
+test("development API rewrite removes automation authentication before the Modal hop", () => {
+  for (const target of ["preview", "development", "denali-dev"]) {
+    const route = apiIngressRewrite({ VERCEL_TARGET_ENV: target, MODAL_API_ORIGIN: development });
+    const deletes = route.transforms.filter((transform) => transform.op === "delete");
+    assert.deepEqual(deletes, [
+      "x-vercel-trusted-oidc-idp-token", "x-vercel-protection-bypass", "x-vercel-set-bypass-cookie",
+    ].map((key) => ({
+      type: "request.headers", op: "delete", target: { key },
+    })));
+    assert.ok(route.transforms.slice(0, 2).every((transform) => transform.op === "set"));
+    assert.equal(JSON.stringify(route).includes("ACTIONS_ID_TOKEN_REQUEST_TOKEN"), false);
+    assert.equal(getTransformedRoutes({ routes: [route] }).error, null);
+  }
+  const productionRoute = apiIngressRewrite({ VERCEL_ENV: "production", MODAL_API_ORIGIN: production });
+  assert.equal(productionRoute.transforms.length, 2);
+  assert.equal(productionRoute.transforms.some((transform) => transform.op === "delete"), false);
 });
 
 test("Vercel's routing compiler accepts the complete config without mixed routing formats", () => {
@@ -124,12 +142,14 @@ test("configuration compilation retains runtime references even with credentials
       MODAL_API_ORIGIN: production,
       DENALI_MODAL_API_PROXY_KEY: keySentinel,
       DENALI_MODAL_API_PROXY_SECRET: secretSentinel,
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: "synthetic-oidc-never-inline-this-value",
     },
   });
   assert.equal(result.status, 0, result.stderr);
   const compiled = JSON.parse(result.stdout);
   assert.equal(result.stdout.includes(keySentinel), false);
   assert.equal(result.stdout.includes(secretSentinel), false);
+  assert.equal(result.stdout.includes("synthetic-oidc-never-inline-this-value"), false);
   assert.ok(result.stdout.includes("$DENALI_MODAL_API_PROXY_KEY"));
   assert.ok(result.stdout.includes("$DENALI_MODAL_API_PROXY_SECRET"));
   assert.ok(compiled.routes.every((route: { transforms?: { type: string }[] }) =>

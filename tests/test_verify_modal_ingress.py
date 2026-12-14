@@ -27,6 +27,16 @@ VALUES = {
 }
 
 SHA = "a" * 40
+WEB_TOKEN = "synthetic.shortlived.token"
+OIDC_VALUES = {
+    "GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": "transilienceai/denali",
+    "GITHUB_REF": "refs/heads/dev", "GITHUB_SHA": SHA,
+    "GITHUB_WORKFLOW_REF": (
+        "transilienceai/denali/.github/workflows/deploy-modal-development.yml@refs/heads/dev"
+    ),
+    "ACTIONS_ID_TOKEN_REQUEST_URL": "https://example.actions.githubusercontent.com/idtoken?api=2",
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "synthetic-runner-request-token",
+}
 
 
 def response(status, value, *, content_type="application/json", authenticate=""):
@@ -70,9 +80,10 @@ def run_check(
         return next(remaining)
 
     return ingress.check(
-        environment, modal, web, VALUES if values is None else values,
+        environment, modal, web, {**VALUES, **OIDC_VALUES} if values is None else values,
         workspace=workspace, execution_mode=execution_mode, expected_revision=SHA,
         include_development_routes=development, request=request, pause=lambda _seconds: None,
+        request_web_token=lambda _values, _revision: WEB_TOKEN,
     ), calls
 
 
@@ -85,7 +96,9 @@ def test_verified_probes_keep_proxy_credentials_at_direct_modal_origin(developme
         "Modal-Key": VALUES["DENALI_MODAL_API_PROXY_KEY"],
         "Modal-Secret": VALUES["DENALI_MODAL_API_PROXY_SECRET"],
     }
-    assert calls[3][2] == calls[4][2] == {}
+    assert calls[3][2] == calls[4][2] == (
+        {ingress.DEVELOPMENT_OIDC_HEADER: WEB_TOKEN} if development else {}
+    )
     if development:
         assert calls[5][1] == "/openapi.json"
         assert calls[5][2] == calls[1][2]
@@ -144,6 +157,154 @@ def test_development_keeps_shared_openapi_route_acceptance():
     responses[-1] = response(200, {"paths": {}})
     with pytest.raises(ingress.SmokeFailure, match="shared-connections route is absent"):
         run_check(responses, development=True)
+
+
+def test_active_dev_oidc_is_minted_lazily_once_and_only_on_fixed_web_probes():
+    responses = iter(healthy_responses(development=True))
+    calls, mints = [], []
+
+    def request(*args):
+        calls.append(args)
+        return next(responses)
+
+    def mint(values, revision):
+        assert len(calls) == 3
+        assert revision == SHA
+        assert values["GITHUB_SHA"] == SHA
+        mints.append(True)
+        return WEB_TOKEN
+
+    results = ingress.check(
+        "development", *ingress.ORIGINS["development"], {**VALUES, **OIDC_VALUES},
+        expected_revision=SHA, include_development_routes=True,
+        request=request, request_web_token=mint,
+    )
+    assert len(results) == 6 and mints == [True]
+    assert calls[3][2] == calls[4][2] == {ingress.DEVELOPMENT_OIDC_HEADER: WEB_TOKEN}
+    assert {calls[3][1], calls[4][1]} == ingress.DEVELOPMENT_WEB_PROBE_PATHS
+    assert all(ingress.DEVELOPMENT_OIDC_HEADER not in calls[index][2] for index in (0, 1, 2, 5))
+    assert all("Modal-Key" not in calls[index][2] for index in (3, 4))
+    assert WEB_TOKEN not in "\n".join(results)
+
+
+@pytest.mark.parametrize("development,mode", [(False, "active"), (True, "standby")])
+def test_production_and_standby_never_mint_or_use_development_oidc(development, mode):
+    responses = iter(healthy_responses(development=development, execution_mode=mode))
+    calls = []
+
+    def request(*args):
+        calls.append(args)
+        return next(responses)
+
+    ingress.check(
+        "development" if development else "production",
+        *ingress.ORIGINS["development" if development else "production"], VALUES,
+        execution_mode=mode, expected_revision=SHA, include_development_routes=development,
+        request=request, request_web_token=lambda *_a: pytest.fail("OIDC must not be requested"),
+    )
+    assert all(ingress.DEVELOPMENT_OIDC_HEADER not in call[2] for call in calls)
+
+
+def test_active_dev_requires_oidc_runner_preflight_before_any_network():
+    calls = []
+    with pytest.raises(ingress.SmokeFailure, match="exact protected dev workflow"):
+        ingress.check(
+            "development", *ingress.ORIGINS["development"], VALUES,
+            expected_revision=SHA, request=lambda *args: calls.append(args),
+        )
+    assert calls == []
+
+
+def test_protected_dev_health_401_never_counts_as_success():
+    responses = healthy_responses(development=True)
+    responses[3:4] = [
+        response(401, {"error": "Vercel Authentication"}),
+    ] * ingress.READINESS_ATTEMPTS
+    with pytest.raises(ingress.SmokeFailure, match="expected HTTP 200, received 401"):
+        run_check(responses, development=True)
+
+
+def test_protected_dev_context_requires_the_clerk_challenge():
+    responses = healthy_responses(development=True)
+    responses[4] = response(401, {"error": "Vercel Authentication"})
+    with pytest.raises(ingress.SmokeFailure, match="Clerk authorization boundary"):
+        run_check(responses, development=True)
+
+
+def test_dev_web_redirect_is_not_followed_or_accepted():
+    responses = iter([*healthy_responses(development=True)[:3], response(307, {})])
+    calls = []
+
+    def request(*args):
+        calls.append(args)
+        return next(responses)
+
+    with pytest.raises(ingress.SmokeFailure, match="expected HTTP 200, received 307"):
+        ingress.check(
+            "development", *ingress.ORIGINS["development"], {**VALUES, **OIDC_VALUES},
+            expected_revision=SHA, request=request, request_web_token=lambda *_a: WEB_TOKEN,
+        )
+    assert len(calls) == 4
+
+
+@pytest.mark.parametrize("header", [
+    "X-Vercel-Trusted-Oidc-Idp-Token", "X-Vercel-Protection-Bypass",
+])
+@pytest.mark.parametrize("origin,path", [
+    (ingress.ORIGINS["development"][0], "/healthz"),
+    (ingress.ORIGINS["production"][0], "/healthz"),
+    (ingress.ORIGINS["production"][1], "/api/healthz"),
+    ("https://api.github.com", "/app"),
+    ("https://denali-dev.transilience.cloud.attacker.example", "/api/healthz"),
+    (ingress.ORIGINS["development"][1], "/api/healthz?credential=bad"),
+    (ingress.ORIGINS["development"][1], "/api/v1/connections"),
+])
+def test_low_level_probe_refuses_development_authentication_on_another_hop(
+    monkeypatch, origin, path, header,
+):
+    monkeypatch.setattr(ingress.http.client, "HTTPSConnection", lambda *_a, **_k: pytest.fail(
+        "unreviewed authentication destination must fail before network",
+    ))
+    with pytest.raises(ingress.SmokeFailure, match="authentication destination"):
+        ingress.get(origin, path, {header: WEB_TOKEN}, 65536)
+
+
+def test_dev_oidc_cannot_leak_from_request_failure(monkeypatch, capsys):
+    monkeypatch.setattr(ingress.os, "environ", {**VALUES, **OIDC_VALUES})
+    original = ingress.check
+    responses = iter(healthy_responses(development=True))
+
+    def request(origin, _path, _headers, _limit):
+        if origin == ingress.ORIGINS["development"][1]:
+            raise RuntimeError(WEB_TOKEN)
+        return next(responses)
+
+    monkeypatch.setattr(ingress, "check", lambda *args, **kwargs: original(
+        *args, **kwargs, request=request, request_web_token=lambda *_a: WEB_TOKEN,
+    ))
+    assert ingress.main([
+        "--environment", "development", "--modal-origin", ingress.ORIGINS["development"][0],
+        "--web-origin", ingress.ORIGINS["development"][1], "--expected-revision", SHA,
+    ]) == 1
+    output = capsys.readouterr()
+    assert WEB_TOKEN not in output.err + output.out
+    assert "RuntimeError" not in output.err + output.out
+
+
+def test_only_dev_deploy_job_can_request_oidc_without_a_persistent_bypass_key():
+    development = yaml.safe_load(
+        (ROOT / ".github/workflows/deploy-modal-development.yml").read_text(),
+    )
+    production = yaml.safe_load(
+        (ROOT / ".github/workflows/deploy-modal-production.yml").read_text(),
+    )
+    assert development["jobs"]["deploy"]["permissions"] == {"contents": "read", "id-token": "write"}
+    assert "id-token" not in development["permissions"]
+    assert "id-token" not in development["jobs"]["verify"].get("permissions", {})
+    assert "id-token" not in production.get("permissions", {})
+    assert "id-token" not in production["jobs"]["deploy"].get("permissions", {})
+    assert "VERCEL_AUTOMATION_BYPASS_SECRET" not in development["jobs"]["deploy"]["env"]
+    assert "VERCEL_AUTOMATION_BYPASS_SECRET" not in production["jobs"]["deploy"]["env"]
 
 
 def test_upstream_exception_and_body_cannot_leak_credentials_in_cli_errors(monkeypatch, capsys):

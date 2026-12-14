@@ -102,11 +102,19 @@ exec "${FAKE_PYTHON}" "$@"
         "FAKE_HEAD_SHA": SHA,
         "FAKE_REPOSITORY_ROOT": str(SCRIPT.parents[1]),
         "FAKE_ORIGIN_DEV_SHA": SHA,
+        "GITHUB_ACTIONS": "true",
+        "GITHUB_REPOSITORY": "transilienceai/denali",
+        "GITHUB_REF": "refs/heads/dev",
+        "GITHUB_SHA": SHA,
+        "GITHUB_WORKFLOW_REF": (
+            "transilienceai/denali/.github/workflows/deploy-modal-development.yml@refs/heads/dev"
+        ),
+        "ACTIONS_ID_TOKEN_REQUEST_URL": (
+            "https://example.actions.githubusercontent.com/idtoken?api-version=2"
+        ),
+        "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "synthetic-no-network-runner-token",
         "FAKE_OPENAPI": '{"paths":{"/v1/shared/connections":{}}}',
     }
-    environment.pop("GITHUB_ACTIONS", None)
-    environment.pop("GITHUB_REF", None)
-    environment.pop("GITHUB_SHA", None)
     environment.pop("DENALI_ENABLE_SHARED_JIRA_READS", None)
     for key in list(environment):
         if key.startswith("DENALI_DEPLOYMENT_"):
@@ -252,3 +260,18 @@ def test_wrong_source_credentials_fail_before_mutation(tmp_path):
     assert result.returncode == 1
     assert "authenticated Modal workspace" in result.stderr
     assert not (tmp_path / "calls.log").exists()
+
+
+def test_active_development_without_workflow_oidc_fails_before_mutation(tmp_path):
+    result = _run(tmp_path, ACTIONS_ID_TOKEN_REQUEST_TOKEN="")
+    assert result.returncode == 1
+    assert "OIDC runner endpoint or credential is invalid" in result.stderr
+    assert not (tmp_path / "calls.log").exists()
+
+
+def test_standby_does_not_require_workflow_oidc(tmp_path):
+    result = _run(tmp_path, DENALI_DEVELOPMENT_EXECUTION_MODE="standby",
+                  GITHUB_ACTIONS="", ACTIONS_ID_TOKEN_REQUEST_TOKEN="")
+    assert result.returncode == 0, result.stderr
+    calls = (tmp_path / "calls.log").read_text()
+    assert "migrate_database" not in calls and "database_status" not in calls

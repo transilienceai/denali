@@ -27,10 +27,20 @@ export function apiIngressRewrite(environment = process.env) {
   // request time. Never read credential values here or put them in VITE_* or
   // response headers. 'set' transforms replace any client-supplied Modal pair.
   const modalOrigin = deploymentEnv("MODAL_API_ORIGIN");
-  return routes.rewrite("/api/:path*", `${modalOrigin}/:path*`, {
+  const route = routes.rewrite("/api/:path*", `${modalOrigin}/:path*`, {
     requestHeaders: {
       "Modal-Key": deploymentEnv(selected.proxy_key_name),
       "Modal-Secret": deploymentEnv(selected.proxy_secret_name),
     },
   });
+  if (environments[target] === "development") {
+    // Vercel authenticates automation at its edge. Never forward that credential
+    // or its optional cookie-creation instruction into the Modal application.
+    for (const key of [
+      "x-vercel-trusted-oidc-idp-token", "x-vercel-protection-bypass", "x-vercel-set-bypass-cookie",
+    ]) {
+      route.transforms.push({ type: "request.headers", op: "delete", target: { key } });
+    }
+  }
+  return route;
 }
