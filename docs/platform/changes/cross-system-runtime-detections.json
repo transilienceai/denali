@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "product": "denali",
+  "change": "no_external_change",
+  "reason": "Add six deterministic evidence-linked detection rules over existing runtime activity, OpenShell policy, prover and coverage records. The rules add product findings without changing the existing detection read operations, request parameters, response schemas, tenant authorization, CLI scopes or gateway contract.",
+  "capabilities": [],
+  "contract_files": [],
+  "documentation_files": [],
+  "test_files": [],
+  "cli": {
+    "impact": "none",
+    "reason": "Existing detection summary, list, detail and evaluation tools retain their names, parameters, scopes and schemas; the additional rule identifiers are ordinary Denali result data."
+  },
+  "gateway": {
+    "impact": "none",
+    "reason": "No Platform adapter or MCP schema changes. Existing fixed detection receivers return the same bounded projections with newly evaluated records when evidence supports them."
+  }
+}

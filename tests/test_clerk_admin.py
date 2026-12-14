@@ -48,6 +48,7 @@ def test_clerk_admin_invites_with_the_server_selected_organization() -> None:
         inviter_user_id="user_admin",
         email="member@example.com",
         role="org:member",
+        redirect_url="https://denali.transilience.cloud",
     )
 
     assert invitation_id == "inv_123"
@@ -57,6 +58,7 @@ def test_clerk_admin_invites_with_the_server_selected_organization() -> None:
             "inviter_user_id": "user_admin",
             "email_address": "member@example.com",
             "role": "org:member",
+            "redirect_url": "https://denali.transilience.cloud",
             "notify": True,
         }
     ]

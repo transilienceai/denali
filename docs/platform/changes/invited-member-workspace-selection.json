@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "product": "denali",
+  "change": "no_external_change",
+  "reason": "Preserve Clerk's organization invitation ticket across Denali sign-in and show the signed-in user's memberships and pending invitations in the browser. The existing admin invitation API and server-side tenant authorization do not change; no Platform CLI or MCP surface changes.",
+  "capabilities": [],
+  "contract_files": [],
+  "documentation_files": [],
+  "test_files": [],
+  "cli": {
+    "impact": "none",
+    "reason": "No CLI command, login scope, capability, or machine response changes."
+  },
+  "gateway": {
+    "impact": "none",
+    "reason": "No Platform gateway method or Denali receiver changes."
+  }
+}

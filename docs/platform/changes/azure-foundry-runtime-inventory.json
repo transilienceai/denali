@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "product": "denali",
+  "change": "no_external_change",
+  "reason": "Add an explicit native Azure connection scope that inventories exact Microsoft Foundry project, agent, model-deployment and declared-tool identities. The scope remains default-off, requires its reviewed project role, does not broaden shared Microsoft credentials, and reuses existing connection, inventory and collection API schemas.",
+  "capabilities": [],
+  "contract_files": [],
+  "documentation_files": [],
+  "test_files": [],
+  "cli": {
+    "impact": "none",
+    "reason": "Existing generic connection, collection, inventory, activity and detection tools retain their operation names, parameters, login scopes and response schemas; no typed CLI release is required."
+  },
+  "gateway": {
+    "impact": "none",
+    "reason": "No Platform adapter or MCP schema changes. Shared Azure explicitly excludes the new native-only scope until its broker contract and provider permission are separately reviewed."
+  }
+}

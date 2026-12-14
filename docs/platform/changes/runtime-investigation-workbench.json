@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "product": "denali",
+  "change": "no_external_change",
+  "reason": "Add a browser-only, coverage-aware investigation view and allowlisted client-side JSON handoff over existing authorized detection detail and evaluation reads. Existing routes, response schemas, tenant authorization, named capabilities, CLI scopes and gateway contracts remain unchanged. The handoff excludes raw payloads, arbitrary source attributes, response free text and user identifiers, and is not advertised as a machine-ingestion contract.",
+  "capabilities": [],
+  "contract_files": [],
+  "documentation_files": [],
+  "test_files": [],
+  "cli": {
+    "impact": "none",
+    "reason": "Existing detection list, detail and evaluation tools retain their names, parameters, scopes and response schemas; no typed command or packaged contract changes."
+  },
+  "gateway": {
+    "impact": "none",
+    "reason": "No Platform adapter, MCP schema or receiver changes; the browser composes current bounded reads locally."
+  }
+}

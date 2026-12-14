@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "product": "denali",
+  "change": "add",
+  "reason": "Add tenant-scoped, versioned analyst investigation casework over exact Denali detections. The initial surface is an authenticated browser workflow only: it records ownership, triage state, supporting detection links, and append-only audit events without changing detection truth, creating an incident, approving a response, or executing a provider action.",
+  "capabilities": [
+    {
+      "name": "persistent-investigation-casework",
+      "kind": "not_externally_exposed",
+      "scopes": []
+    }
+  ],
+  "contract_files": [
+    "docs/development/capability-surface.json"
+  ],
+  "documentation_files": [
+    "docs/architecture/0042-persistent-investigation-casework.md"
+  ],
+  "test_files": [
+    "tests/test_investigations_api.py",
+    "tests/test_investigations_postgres.py"
+  ],
+  "cli": {
+    "impact": "none",
+    "reason": "No CLI or MCP tool, login scope, typed command, package contract, or externally named receiver is added. Existing detection and response capabilities retain their schemas."
+  },
+  "gateway": {
+    "impact": "none",
+    "reason": "The browser-only case workflow is intentionally excluded pending a separate review of idempotent mutations, free-text safety, exact scopes, and public projections. No Platform adapter or source pin update is required."
+  }
+}

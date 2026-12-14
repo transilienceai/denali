@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "product": "denali",
+  "change": "no_external_change",
+  "reason": "Keep Denali-issued Clerk Organization invitations and completed sign-in on Denali's own web origin. This changes only the browser invitation handoff and does not add a Platform gateway capability, alter a CLI or MCP contract, or broaden any authenticated Denali API permission.",
+  "capabilities": [],
+  "contract_files": [],
+  "documentation_files": [],
+  "test_files": [],
+  "cli": {
+    "impact": "none",
+    "reason": "No CLI command, machine permission, token shape, receiver route or response schema changes; this is the existing member invitation browser journey."
+  },
+  "gateway": {
+    "impact": "none",
+    "reason": "No Platform broker or gateway method changes; Denali's existing authenticated administration route sends an explicit destination to Clerk."
+  }
+}

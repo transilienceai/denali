@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from denali.connections import azure_coverage_plan, entra_coverage_plan
+from denali.connections.azure import AZURE_SCOPE_AGENT_RUNTIME_INVENTORY
 from denali.connections.entra import ENTRA_SCOPES
 from denali.connectors.azure_deployments import AzureDeploymentDiscoveryError
 from denali.integrations.shared_microsoft import (
@@ -124,6 +125,10 @@ def test_subscription_selection_is_exact_bounded_and_unique():
     for value in [[], [{"id": "*"}], [{"id": SUBSCRIPTION}] * 2, [{"id": SUBSCRIPTION}] * 9]:
         with pytest.raises(ValueError):
             selected_subscriptions(value)
+
+
+def test_shared_azure_does_not_admit_native_foundry_inventory_scope():
+    assert AZURE_SCOPE_AGENT_RUNTIME_INVENTORY not in SHARED_AZURE_SCOPES
 
 
 @pytest.mark.parametrize(

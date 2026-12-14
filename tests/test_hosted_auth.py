@@ -74,6 +74,7 @@ class FakeClerkOrganizationAdmin:
         inviter_user_id: str,
         email: str,
         role: str,
+        redirect_url: str,
     ) -> str:
         if email == "rejected@example.com":
             raise ClerkAdminError("invitation_rejected")
@@ -83,6 +84,7 @@ class FakeClerkOrganizationAdmin:
                 "inviter_user_id": inviter_user_id,
                 "email": email,
                 "role": role,
+                "redirect_url": redirect_url,
             }
         )
         return f"invitation_{len(self.invites)}"
@@ -193,7 +195,10 @@ def test_members_can_read_but_only_admins_can_mutate() -> None:
     assert repository.governance_updates == 1
 
 
-def test_bulk_invites_use_the_authenticated_organization_and_require_admin() -> None:
+def test_bulk_invites_use_the_authenticated_organization_and_denali_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DENALI_WEB_URL", "https://denali.transilience.cloud/")
     repository = TenantRepository()
     clerk_admin = FakeClerkOrganizationAdmin()
     body = {
@@ -208,7 +213,11 @@ def test_bulk_invites_use_the_authenticated_organization_and_require_admin() -> 
         )
         response = client.post(
             "/v1/profile/organization/invitations/bulk",
-            headers={"Authorization": "Bearer alpha-admin"},
+            headers={
+                "Authorization": "Bearer alpha-admin",
+                "Host": "kamet.example",
+                "Origin": "https://kamet.example",
+            },
             json=body,
         )
 
@@ -236,8 +245,35 @@ def test_bulk_invites_use_the_authenticated_organization_and_require_admin() -> 
             "inviter_user_id": "user_alpha",
             "email": "first@example.com",
             "role": "org:member",
+            "redirect_url": "https://denali.transilience.cloud",
         }
     ]
+
+
+def test_invitations_fail_closed_without_a_server_owned_denali_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clerk_admin = FakeClerkOrganizationAdmin()
+    with _client(TenantRepository(), clerk_admin) as client:
+        for configured in (
+            "",
+            "https://denali.example/path",
+            "http://kamet.example",
+            "https://:443",
+            "https://denali.example:invalid",
+        ):
+            monkeypatch.setenv("DENALI_WEB_URL", configured)
+            response = client.post(
+                "/v1/profile/organization/invitations/bulk",
+                headers={
+                    "Authorization": "Bearer alpha-admin",
+                    "Host": "kamet.example",
+                    "Origin": "https://kamet.example",
+                },
+                json={"emails": ["member@example.com"]},
+            )
+            assert response.status_code == 503
+    assert clerk_admin.invites == []
 
 
 def test_direct_user_creation_keeps_password_out_of_the_response() -> None:
