@@ -150,7 +150,7 @@ DENALI_MODAL_REGION=us-east
 - [ ] Restrict signup to invitations.
 - [ ] Create the approved pilot organizations and invite users.
 - [ ] Add the final production origin and redirect URLs in Clerk.
-- [ ] Copy the Secret Key and the PEM JWT public key from Clerk Dashboard → API Keys.
+- [ ] Verify the Modal backend has its Clerk secret key and can reach Clerk’s JWKS API.
 
 Destinations:
 
@@ -158,7 +158,6 @@ Destinations:
 | --- | --- | --- | --- |
 | `VITE_CLERK_PUBLISHABLE_KEY` | Vercel | Public client configuration | Yes |
 | `CLERK_SECRET_KEY` | Modal secret | Secret | Yes |
-| `CLERK_JWT_KEY` | Modal secret | Public cryptographic key, backend-only | Yes |
 | `CLERK_AUTHORIZED_PARTIES` | Modal secret/config | Non-secret origin allowlist | Yes |
 | `DENALI_CLERK_ORGANIZATIONS` | Modal secret/config | Non-secret Clerk organization ID allowlist | Recommended for the pilot |
 
@@ -188,7 +187,6 @@ DENALI_MIGRATION_DSN=
 DENALI_WEB_URL=https://<production-domain>
 DENALI_CORS_ORIGINS=https://<production-domain>
 CLERK_SECRET_KEY=
-CLERK_JWT_KEY=
 CLERK_AUTHORIZED_PARTIES=https://<production-domain>
 DENALI_CLERK_ORGANIZATIONS=
 ```
@@ -418,6 +416,6 @@ DENALI_GITHUB_CLIENT_SECRET                # when GitHub is enabled
 DENALI_GITHUB_PRIVATE_KEY                  # when GitHub is enabled
 ```
 
-`CLERK_JWT_KEY` is public key material but remains backend-only. Vercel receives no private
-secret: only `VITE_CLERK_PUBLISHABLE_KEY`, `MODAL_API_ORIGIN`, and optional public
+The backend obtains the signing key set through the Clerk SDK. For Clerk, Vercel needs only
+`VITE_CLERK_PUBLISHABLE_KEY`. Other public settings include `MODAL_API_ORIGIN` and optional
 `VITE_POSTHOG_PROJECT_TOKEN`/`VITE_POSTHOG_HOST` analytics configuration.

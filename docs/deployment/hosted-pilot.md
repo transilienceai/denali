@@ -55,8 +55,13 @@ Create a production Clerk application and:
 4. Add the final web origin to the allowed origins/authorized parties.
 5. Create pilot organizations and invite their users.
 
-For Clerk, the frontend receives only `VITE_CLERK_PUBLISHABLE_KEY`. Put `CLERK_SECRET_KEY`, the PEM
-`CLERK_JWT_KEY`, and `CLERK_AUTHORIZED_PARTIES` in the Modal secret. Optionally set
+For Clerk, the frontend receives only `VITE_CLERK_PUBLISHABLE_KEY`. Put `CLERK_SECRET_KEY`
+and `CLERK_AUTHORIZED_PARTIES` in the Modal secret. The Clerk SDK uses the backend key
+to fetch and cache the instance's public signing keys. Allow outbound HTTPS to
+`api.clerk.com`. Denali ignores any legacy `CLERK_JWT_KEY` during session verification.
+Before switching keys, deploy this version and verify a signed-in context request.
+After switching, repeat with a refreshed session. If rolling back to a release that
+pins a key, first ensure it can verify all active sessions. Optionally set
 `DENALI_CLERK_ORGANIZATIONS` to a comma-separated organization allowlist. When omitted, every
 organization in the invitation-only Clerk instance is eligible.
 
@@ -71,7 +76,7 @@ deployment from `.env.example`. The source default name is `denali-production`; 
 the core Secret needs:
 
 - `DENALI_DSN`, `DENALI_MIGRATION_DSN`, and `DENALI_WEB_URL`;
-- `CLERK_SECRET_KEY`, `CLERK_JWT_KEY`, and `CLERK_AUTHORIZED_PARTIES`;
+- `CLERK_SECRET_KEY` and `CLERK_AUTHORIZED_PARTIES`;
 
 Provider credentials remain in one separate, environment-local Modal Secret. Set
 `DENALI_MODAL_PROVIDER_SECRET_NAME` in the deploy shell to mount it alongside the core Secret.
@@ -258,7 +263,7 @@ isolated hosted development stack named `denali-dev`:
    `denali_dev_owner` role. Collect pooled and direct DSNs that explicitly select the
    `denali-dev` database and that role; do not reuse the production owner DSN.
 2. Create a Modal environment named `denali-dev`, then create a Secret named `denali-dev` inside
-   it with those DSNs, the Clerk development `sk_test_...` key and matching development JWKS PEM,
+   it with those DSNs, the Clerk development `sk_test_...` key,
    and the exact stable Vercel preview origin in `CLERK_AUTHORIZED_PARTIES`, `DENALI_WEB_URL`, and
    `DENALI_CORS_ORIGINS`. Keep the shared Clerk development session claims aligned with production
    and do not add a custom `aud` claim or `CLERK_AUDIENCE`.

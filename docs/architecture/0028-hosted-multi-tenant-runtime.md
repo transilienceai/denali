@@ -213,8 +213,7 @@ Modal receives core backend configuration:
 | --- | --- | --- |
 | `DENALI_DSN` | Pooled Neon runtime connection | Yes |
 | `DENALI_MIGRATION_DSN` | Direct Neon migration connection | Yes, privileged |
-| `CLERK_SECRET_KEY` | Clerk backend operations | Yes |
-| `CLERK_JWT_KEY` | Offline Clerk JWT verification key | Public key material, backend-only |
+| `CLERK_SECRET_KEY` | Clerk backend operations and instance JWKS lookup | Yes |
 | `CLERK_AUTHORIZED_PARTIES` | Allowed production browser origins | No |
 | `DENALI_WEB_URL`, `DENALI_CORS_ORIGINS` | Canonical web and controlled direct-call origins | No |
 

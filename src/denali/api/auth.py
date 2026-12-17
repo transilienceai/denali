@@ -41,7 +41,6 @@ class ClerkAuthenticator:
         self,
         *,
         secret_key: str,
-        jwt_key: str | None,
         authorized_parties: list[str],
         allowed_organizations: set[str] | None = None,
     ):
@@ -52,17 +51,14 @@ class ClerkAuthenticator:
                 "CLERK_AUTHORIZED_PARTIES is required when Clerk authentication is enabled"
             )
         self._secret_key = secret_key
-        self._jwt_key = jwt_key
         self._authorized_parties = authorized_parties
         self._allowed_organizations = allowed_organizations
 
     @classmethod
     def from_environment(cls) -> ClerkAuthenticator:
         organizations = _csv_environment("DENALI_CLERK_ORGANIZATIONS")
-        jwt_key = os.environ.get("CLERK_JWT_KEY")
         return cls(
             secret_key=os.environ.get("CLERK_SECRET_KEY", ""),
-            jwt_key=jwt_key.replace("\\n", "\n") if jwt_key else None,
             authorized_parties=_csv_environment("CLERK_AUTHORIZED_PARTIES"),
             allowed_organizations=set(organizations) if organizations else None,
         )
@@ -71,11 +67,12 @@ class ClerkAuthenticator:
         # Keep the optional Clerk dependency outside the local-development import path.
         from clerk_backend_api import AuthenticateRequestOptions, authenticate_request
 
+        # Let Clerk resolve the session key by kid from this instance's JWKS.
+        # Passing a single PEM here prevents verification across key rotations.
         state = authenticate_request(
             request,
             AuthenticateRequestOptions(
                 secret_key=self._secret_key,
-                jwt_key=self._jwt_key,
                 authorized_parties=self._authorized_parties,
                 accepts_token=["session_token"],
             ),

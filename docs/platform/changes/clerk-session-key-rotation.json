@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "product": "denali",
+  "change": "no_external_change",
+  "reason": "Verify browser sessions with the Clerk instance signing key set during rotation. The same session, origin, organization and role checks still apply. No capability or tenant data contract changes.",
+  "capabilities": [],
+  "contract_files": [],
+  "documentation_files": [],
+  "test_files": [],
+  "cli": {"impact": "none", "reason": "Browser session key lookup does not change CLI commands, tokens or scopes."},
+  "gateway": {"impact": "none", "reason": "The existing machine authentication and product receivers are unchanged."}
+}
