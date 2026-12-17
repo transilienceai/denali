@@ -1,4 +1,4 @@
-"""Presence-only hosted configuration gates without exposing configuration values."""
+"""Hosted configuration checks without exposing configuration values."""
 
 from __future__ import annotations
 
@@ -88,3 +88,43 @@ def require_configuration(
     incomplete = [group for group in required_groups if report[group]]
     if incomplete:
         raise RuntimeError(f"required configuration groups are incomplete: {','.join(incomplete)}")
+
+
+def require_production_clerk_keys(environment: Mapping[str, str]) -> None:
+    """Check the live SDK key source against the production issuer before deployment."""
+    import httpx
+
+    def signing_keys(response: httpx.Response) -> dict[str, tuple[str, str]]:
+        response.raise_for_status()
+        keys = {}
+        for key in response.json()["keys"]:
+            if (
+                key.get("kty") != "RSA"
+                or key.get("alg", "RS256") != "RS256"
+                or key.get("use", "sig") != "sig"
+            ):
+                continue
+            kid, n, e = key["kid"], key["n"], key["e"]
+            if not all(isinstance(v, str) and v for v in (kid, n, e)) or kid in keys:
+                raise ValueError
+            keys[kid] = (n, e)
+        if not keys:
+            raise ValueError
+        return keys
+
+    try:
+        # Keep the credential on the Backend API request only. Neither URL is
+        # derived from token claims, environment input or a redirect.
+        published = signing_keys(httpx.get(
+            "https://clerk.transilience.cloud/.well-known/jwks.json",
+            timeout=5, follow_redirects=False,
+        ))
+        configured = signing_keys(httpx.get(
+            "https://api.clerk.com/v1/jwks",
+            headers={"Authorization": f"Bearer {environment['CLERK_SECRET_KEY']}"},
+            timeout=5, follow_redirects=False,
+        ))
+    except (httpx.HTTPError, KeyError, TypeError, ValueError, AttributeError):
+        raise RuntimeError("Clerk signing key lookup failed before deployment") from None
+    if configured != published:
+        raise RuntimeError("Clerk signing keys differ from the production issuer")

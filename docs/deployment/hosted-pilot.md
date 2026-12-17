@@ -58,7 +58,11 @@ Create a production Clerk application and:
 For Clerk, the frontend receives only `VITE_CLERK_PUBLISHABLE_KEY`. Put `CLERK_SECRET_KEY`
 and `CLERK_AUTHORIZED_PARTIES` in the Modal secret. The Clerk SDK uses the backend key
 to fetch and cache the instance's public signing keys. Allow outbound HTTPS to
-`api.clerk.com`. Denali ignores any legacy `CLERK_JWT_KEY` during session verification.
+`api.clerk.com`. Before migrations, the production configuration check compares the
+RSA signing keys returned by the authenticated Clerk Backend API with the public
+keys at `https://clerk.transilience.cloud/.well-known/jwks.json`. Allow HTTPS to
+both hosts. A failed lookup or mismatch stops the deployment. Only the Backend API
+receives the credential. Denali ignores any legacy `CLERK_JWT_KEY` during session verification.
 Before switching keys, deploy this version and verify a signed-in context request.
 After switching, repeat with a refreshed session. If rolling back to a release that
 pins a key, first ensure it can verify all active sessions. Optionally set

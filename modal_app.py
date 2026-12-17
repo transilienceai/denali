@@ -931,9 +931,13 @@ def database_status() -> None:
     **_region_options(),
 )
 def configuration_status(required_groups: str = "core") -> None:
-    """Print presence-only configuration and fail when required groups are incomplete."""
+    """Check required configuration and the production Clerk key source before migration."""
 
-    from denali.hosted_configuration import configuration_report, require_configuration
+    from denali.hosted_configuration import (
+        configuration_report,
+        require_configuration,
+        require_production_clerk_keys,
+    )
 
     report = configuration_report(os.environ)
     for group, missing in report.items():
@@ -944,3 +948,6 @@ def configuration_status(required_groups: str = "core") -> None:
     if not required:
         raise ValueError("at least one configuration group is required")
     require_configuration(report, required)
+    if "core" in required and execution.environment == "denali-prod":
+        require_production_clerk_keys(os.environ)
+        print("Clerk signing keys match the production issuer.")

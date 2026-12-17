@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import httpx
 import pytest
 
 from denali.hosted_configuration import (
@@ -7,6 +8,7 @@ from denali.hosted_configuration import (
     P0_CONFIGURATION_GROUPS,
     configuration_report,
     require_configuration,
+    require_production_clerk_keys,
 )
 
 
@@ -103,3 +105,55 @@ def test_core_requires_clerk_credentials_and_origins_without_static_pem() -> Non
     require_configuration(configuration_report(core), ("core",))
     for name in ("CLERK_SECRET_KEY", "CLERK_AUTHORIZED_PARTIES"):
         assert configuration_report({**core, name: ""})["core"] == (name,)
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "both", "after-retirement", "unreachable", "redirect", "denied", "partial",
+        "wrong-instance", "empty", "duplicate", "malformed",
+    ],
+)
+def test_production_key_preflight(monkeypatch, capsys, scenario):
+    public = "https://clerk.transilience.cloud/.well-known/jwks.json"
+    backend = "https://api.clerk.com/v1/jwks"
+    old = {"kid": "old", "kty": "RSA", "alg": "RS256", "use": "sig", "n": "old-n", "e": "AQAB"}
+    new = {**old, "kid": "new", "n": "new-n"}
+    keys = [new] if scenario == "after-retirement" else [old, new]
+    calls = []
+
+    def get(url, *, timeout, follow_redirects, headers=None):
+        calls.append(url)
+        assert timeout == 5 and not follow_redirects
+        request = httpx.Request("GET", url)
+        if url == public:
+            assert headers is None
+            return httpx.Response(200, json={"keys": keys}, request=request)
+        assert url == backend
+        assert headers == {"Authorization": "Bearer private-fixture"}
+        if scenario == "unreachable":
+            raise httpx.ConnectTimeout("private-fixture")
+        if scenario in {"redirect", "denied"}:
+            return httpx.Response(
+                302 if scenario == "redirect" else 401,
+                text="private-fixture", request=request,
+            )
+        result = {
+            "partial": [old],
+            "wrong-instance": [old, {**new, "n": "other-n"}],
+            "empty": [],
+            "duplicate": [old, new, new],
+            "malformed": [{"kty": "RSA"}],
+        }.get(scenario, list(reversed(keys)))
+        return httpx.Response(200, json={"keys": result}, request=request)
+
+    monkeypatch.setattr(httpx, "get", get)
+    config = {"CLERK_SECRET_KEY": "private-fixture"}
+    if scenario in {"both", "after-retirement"}:
+        require_production_clerk_keys(config)
+    else:
+        with pytest.raises(RuntimeError, match="Clerk signing key") as exc:
+            require_production_clerk_keys(config)
+        assert "private-fixture" not in str(exc.value)
+    assert calls == [public, backend]
+    assert capsys.readouterr() == ("", "")
