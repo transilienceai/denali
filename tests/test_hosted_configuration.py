@@ -95,3 +95,11 @@ def test_required_configuration_fails_closed_for_incomplete_or_unknown_groups() 
         require_configuration(report, ("core", "github"))
     with pytest.raises(ValueError, match="unknown configuration groups: typo"):
         require_configuration(report, ("typo",))
+
+
+def test_core_requires_clerk_credentials_and_origins_without_static_pem() -> None:
+    core = {name: "configured" for name in CONFIGURATION_REQUIREMENTS["core"]}
+    core.pop("CLERK_JWT_KEY", None)
+    require_configuration(configuration_report(core), ("core",))
+    for name in ("CLERK_SECRET_KEY", "CLERK_AUTHORIZED_PARTIES"):
+        assert configuration_report({**core, name: ""})["core"] == (name,)

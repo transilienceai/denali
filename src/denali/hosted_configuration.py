@@ -11,7 +11,6 @@ CONFIGURATION_REQUIREMENTS: dict[str, tuple[str, ...]] = {
         "DENALI_WEB_URL",
         "DENALI_CORS_ORIGINS",
         "CLERK_SECRET_KEY",
-        "CLERK_JWT_KEY",
         "CLERK_AUTHORIZED_PARTIES",
     ),
     "aws": (
