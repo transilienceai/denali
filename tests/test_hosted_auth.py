@@ -368,7 +368,6 @@ def test_clerk_authenticator_passes_authorized_parties_and_rejects_pending_sessi
     monkeypatch.setattr(clerk_backend_api, "authenticate_request", authenticate_request)
     authenticator = ClerkAuthenticator(
         secret_key="sk_test_fixture",
-        jwt_key="public-key",
         authorized_parties=["https://denali.example"],
         allowed_organizations={"org_alpha"},
     )
@@ -380,6 +379,7 @@ def test_clerk_authenticator_passes_authorized_parties_and_rejects_pending_sessi
     options = captured["options"]
     assert options.authorized_parties == ["https://denali.example"]
     assert options.accepts_token == ["session_token"]
+    assert options.jwt_key is None
 
 
 def test_clerk_authenticator_rejects_expired_or_unapproved_sessions(
@@ -393,7 +393,6 @@ def test_clerk_authenticator_rejects_expired_or_unapproved_sessions(
     monkeypatch.setattr(clerk_backend_api, "authenticate_request", lambda *_: state)
     authenticator = ClerkAuthenticator(
         secret_key="sk_test_fixture",
-        jwt_key=None,
         authorized_parties=["https://denali.example"],
         allowed_organizations={"org_alpha"},
     )
@@ -410,3 +409,69 @@ def test_clerk_authenticator_rejects_expired_or_unapproved_sessions(
     }
     with pytest.raises(AuthorizationError, match="not approved"):
         authenticator.authenticate(request)
+
+
+def test_clerk_verifies_both_signing_keys_even_with_legacy_modal_config(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Exercise the SDK with a local two-key JWKS and disposable test signatures."""
+    import time
+    from uuid import uuid4
+
+    import httpx
+    import jwt
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    origin = "https://denali.example"
+    monkeypatch.setenv("CLERK_SECRET_KEY", str(uuid4()))
+    monkeypatch.setenv("CLERK_AUTHORIZED_PARTIES", origin)
+    monkeypatch.setenv("CLERK_JWT_KEY", "unused-legacy-setting")
+    monkeypatch.setenv("DENALI_CLERK_ORGANIZATIONS", "org_alpha")
+    authenticator = ClerkAuthenticator.from_environment()
+    keys = {
+        size: rsa.generate_private_key(public_exponent=65537, key_size=size)
+        for size in (2048, 3072)
+    }
+    jwks = [
+        {
+            **jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key(), as_dict=True),
+            "kid": str(size),
+            "alg": "RS256",
+            "use": "sig",
+        }
+        for size, key in keys.items()
+    ]
+
+    def get_keys(client: httpx.Client, url: str, **kwargs: Any) -> httpx.Response:
+        assert url == "https://api.clerk.com/v1/jwks"
+        return httpx.Response(200, json={"keys": jwks}, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx.Client, "get", get_keys)
+    now = int(time.time())
+
+    def session(size: int, *, kid: int | None = None, **overrides: Any) -> Request:
+        claims = {
+            "sub": "user_alpha",
+            "sid": "sess_example",
+            "azp": origin,
+            "exp": now + 300,
+            "o": {"id": "org_alpha", "rol": "member"},
+            **overrides,
+        }
+        token = jwt.encode(claims, keys[size], algorithm="RS256", headers={"kid": str(kid or size)})
+        headers = [(b"authorization", f"Bearer {token}".encode())]
+        return Request({"type": "http", "method": "GET", "path": "/", "headers": headers})
+
+    for size in keys:
+        assert authenticator.authenticate(session(size)) == AuthContext(
+            "user_alpha", "org_alpha", "member"
+        )
+    for invalid in (
+        session(3072, kid=2048),
+        session(3072, exp=now - 300),
+        session(3072, azp="https://other.example"),
+    ):
+        with pytest.raises(AuthenticationError):
+            authenticator.authenticate(invalid)
+    with pytest.raises(AuthorizationError, match="select an organization"):
+        authenticator.authenticate(session(3072, o={}))

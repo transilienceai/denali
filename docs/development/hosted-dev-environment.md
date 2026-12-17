@@ -45,7 +45,7 @@ variables. Do not use the production pair in Preview. Provision the matching
 pair before deploying the authenticated API to development. See
 [authenticated ingress](authenticated-modal-ingress.md).
 
-The publishable key is public configuration, but keep the Clerk secret key, JWT PEM, Neon DSNs,
+The publishable key is public configuration, but keep the Clerk secret key, Neon DSNs,
 and provider credentials in Modal Secrets. Never create a `VITE_*` secret.
 
 Optional anonymous PostHog usage capture also accepts public `VITE_POSTHOG_PROJECT_TOKEN` and
@@ -105,7 +105,6 @@ logs, screenshots, commits, PR descriptions, or Vercel:
 
 ```text
 CLERK_SECRET_KEY
-CLERK_JWT_KEY
 DENALI_DSN
 DENALI_MIGRATION_DSN
 ```
