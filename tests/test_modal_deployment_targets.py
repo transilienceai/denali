@@ -89,3 +89,29 @@ def test_service_user_token_ownership_and_timeout_fail_closed_without_profile_or
         )
     assert calls[0][0] == ["modal", "token", "info"]
     assert "as-sensitive-test" not in str(error.value)
+
+
+@pytest.mark.parametrize("code,output,error,expected", [
+    (1, "", "Token not found", "Modal did not recognize the deployment token."),
+    (1, "", "Token expired", "Modal identity command reported expiration."),
+    (1, "", "network failure", "Modal identity command failed."),
+    (0, "Workspace: other (ac-wrong)", "",
+     "Modal workspace name or ID differs from the reviewed target."),
+    (0, "unexpected", "", "Modal workspace identity output was missing or ambiguous."),
+])
+def test_actions_identity_failure_emits_only_a_fixed_diagnostic(
+    capsys, code, output, error, expected,
+):
+    def run(*_args, **_kwargs):
+        return SimpleNamespace(
+            returncode=code, stdout=f"Token: sensitive-output\n{output}\n",
+            stderr=f"{error}\nsensitive-error",
+        )
+
+    with pytest.raises(ValueError, match="authenticated Modal workspace"):
+        targets.verify_authenticated_workspace(
+            "transilience", values={"GITHUB_ACTIONS": "true"}, run=run,
+        )
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == expected + "\n"
