@@ -53,20 +53,35 @@ def verify_authenticated_workspace(
     command = ["modal", "token", "info"]
     if environment.get("GITHUB_ACTIONS") != "true":
         command.extend(["--profile", workspace])
+    # Only fixed labels may reach the release log. CLI output can contain credentials.
+    failure = "Modal identity check did not complete."
     try:
         result = (run or subprocess.run)(
             command, capture_output=True, text=True, timeout=25, check=False,
             env={**environment, "NO_COLOR": "1", "TERM": "dumb", "COLUMNS": "500"},
         )
-        if result.returncode != 0 or len(result.stdout) > 65536:
+        if result.returncode != 0:
+            failure = "Modal identity command failed."
+            if "Token not found" in (result.stderr or ""):
+                failure = "Modal did not recognize the deployment token."
+            elif "expired" in (result.stderr or "").lower():
+                failure = "Modal identity command reported expiration."
+            raise ValueError
+        failure = "Modal workspace identity output was missing or ambiguous."
+        if len(result.stdout) > 65536:
             raise ValueError
         matches = re.findall(
             r"^Workspace:\s+([A-Za-z0-9_-]+)\s+\((ac-[A-Za-z0-9]+)\)\s*$",
             result.stdout, re.MULTILINE,
         )
-        if matches != [(workspace, target["workspace_id"])]:
+        if len(matches) != 1:
+            raise ValueError
+        if matches[0] != (workspace, target["workspace_id"]):
+            failure = "Modal workspace name or ID differs from the reviewed target."
             raise ValueError
     except Exception:
+        if environment.get("GITHUB_ACTIONS") == "true":
+            print(failure, file=sys.stderr)
         raise ValueError("authenticated Modal workspace could not be verified for target") from None
     return {"workspace": workspace, "workspace_id": target["workspace_id"]}
 
