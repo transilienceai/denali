@@ -1,0 +1,9 @@
+/* Single entry for the app and component previews. styles.css loads the
+   Transilience token snapshot, maps Denali roles, and sets the base layout. */
+@import "./styles.css";
+@import "./dataViews.css";
+@import "./overview.css";
+@import "./detailViews.css";
+@import "./onboarding.css";
+@import "./states.css";
+@import "./motion.css";

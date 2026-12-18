@@ -18,9 +18,8 @@ import { deploymentModeFromHealth, workspaceInitializationIssue, type Deployment
 import ProfilePage from "./ProfilePage";
 import WorkspaceChooser from "./WorkspaceChooser";
 import { posthogConfig } from "./posthog";
-import "./styles.css";
-import "./dataViews.css";
-import "./overview.css";
+import { LoadingStatus } from "./LoadingState";
+import "./design-system.css";
 import { initializeTheme } from "./theme";
 
 const publishableKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY?.trim();
@@ -90,10 +89,10 @@ function HostedDenali() {
     return () => controller.abort();
   }, [isLoaded, isSignedIn, orgId, accessVersion]);
 
-  if (!isLoaded) return <div className="auth-shell"><div className="auth-status">Loading Denali…</div></div>;
+  if (!isLoaded) return <div className="auth-shell"><div className="auth-status"><LoadingStatus label="Loading Denali…" /></div></div>;
   if (!orgId) return <WorkspaceChooser />;
   if (error) return <div className="auth-shell"><div className="auth-card" role={error.maintenance ? "status" : undefined}><h1>{error.title}</h1><p>{error.message}</p>{error.maintenance && <button className="primary-action" onClick={refreshAccess}>Try again</button>}<OrganizationSwitcher hidePersonal organizationProfileMode="navigation" organizationProfileUrl="/profile" /><UserButton userProfileMode="navigation" userProfileUrl="/profile" /></div></div>;
-  if (!context || context.organization_id !== orgId) return <div className="auth-shell"><div className="auth-status">Authorizing workspace…</div></div>;
+  if (!context || context.organization_id !== orgId) return <div className="auth-shell"><div className="auth-status"><LoadingStatus label="Authorizing workspace…" /></div></div>;
 
   return <App
     key={orgId}

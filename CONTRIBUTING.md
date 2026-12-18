@@ -3,6 +3,9 @@
 Denali uses pull requests for every code, configuration, documentation, migration, and deployment
 workflow change. Direct commits and pushes to `main` are not allowed.
 
+For browser UI changes, follow the [Denali design system](docs/development/design-system.md)
+for shared components, theme tokens, loading states, motion and visual checks.
+
 ## Start every change from current `main`
 
 ```bash

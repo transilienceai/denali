@@ -56,3 +56,26 @@ test("ships Denali's favicon from the public root", () => {
   assert.match(index, /<link rel="icon" href="\/favicon\.ico" sizes="any" \/>/);
   assert.ok(favicon.byteLength > 0);
 });
+
+test("workspace styles use defined roles, type tokens and shared motion settings", () => {
+  const entry = readFileSync(new URL("../src/design-system.css", import.meta.url), "utf8");
+  const sheets = [...entry.matchAll(/@import "\.\/(.+?\.css)";/g)].map(([, name]) => ({
+    name, css: readFileSync(new URL(`../src/${name}`, import.meta.url), "utf8"),
+  }));
+  assert.equal(sheets[0]?.name, "styles.css");
+  const definitions = new Set(
+    [tokens, ...sheets.map(({ css }) => css)].flatMap((css) =>
+      [...css.matchAll(/(--[\w-]+)\s*:/g)].map((match) => match[1]),
+    ),
+  );
+  // styles.css also contains the legacy pages. All new feature sheets are token-only.
+  for (const { name, css } of sheets.slice(1)) {
+    assert.doesNotMatch(css, /#[\da-f]{3,8}\b|var\(--color-(?:primitive|semantic)-|font(?:-size)?:[^;{}]*\dpx/i, name);
+    for (const [, token] of css.matchAll(/var\((--[\w-]+)\)/g)) {
+      assert.ok(definitions.has(token), `${name} references undefined ${token}`);
+    }
+  }
+  const motion = sheets.find(({ name }) => name === "motion.css")?.css;
+  assert.ok(motion);
+  assert.match(motion, /prefers-reduced-motion: reduce[\s\S]*animation: none[\s\S]*transition: none/);
+});

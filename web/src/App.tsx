@@ -29,7 +29,6 @@ import {
   Link2,
   ListFilter,
   MessageSquareText,
-  Mountain,
   Network,
   Package,
   PackageCheck,
@@ -61,7 +60,7 @@ import { GitHubSetupStep } from "./GitHubSetupStep";
 import { githubConnectionPresentation } from "./githubConnectionPresentation";
 import { connectionActionAvailable, connectionOnboardingPath, type ConnectionJourneyPhase } from "./connectionOnboarding";
 import { ConnectionJourney, ConnectionOnboardingWizard } from "./ConnectionOnboardingWizard";
-import { ConnectorLoadingState, EvidenceScopePicker } from "./ConnectorUi";
+import { EvidenceScopePicker } from "./ConnectorUi";
 import {
   completedRunningConnectionIds,
   markConnectionOperationRunning,
@@ -105,7 +104,8 @@ import { buildRuntimeInvestigationPacket } from "./runtimeInvestigation";
 import { applyTheme, currentTheme, nextTheme, type Theme } from "./theme";
 import type { DeploymentMode } from "./deploymentStatus";
 import { CollectionCoverage } from "./CollectionCoverage";
-import { WorkspaceShell } from "./WorkspaceShell";
+import { LoadingState } from "./LoadingState";
+import { WorkspaceShell, pageLabel } from "./WorkspaceShell";
 import { WorkspaceUpdateNotice } from "./WorkspaceUpdateNotice";
 import type {
   Asset,
@@ -686,9 +686,12 @@ function App({ canWrite = true, accountControls, profilePage, deploymentMode = n
           {page === "profile" ? (
             profilePage ?? <ProfileUnavailable />
           ) : error ? (
-            <ErrorState message={error} onRetry={loadAll} />
+            <ErrorState message={error} subject={pageLabel(page)} onRetry={loadAll} />
           ) : loading || !summary ? (
-            page === "connections" ? <ConnectorLoadingState label="Loading your connections…" detail="Preparing access status, setup options and saved evidence for this workspace." /> : <LoadingState />
+            <LoadingState
+              layout={page === "dashboard" ? "overview" : page === "connections" ? "connections" : "list"}
+              label={page === "connections" ? "Loading your connections…" : `Loading ${pageLabel(page)}…`}
+            />
           ) : page === "dashboard" ? (
             <Dashboard
               canWrite={canWrite}
@@ -726,6 +729,7 @@ function App({ canWrite = true, accountControls, profilePage, deploymentMode = n
             />
           ) : page === "shadowAi" ? (
             <ShadowAiPage
+              onViewConnections={() => navigate("connections")}
               assets={assets}
               activities={activities}
               coverage={coverage}
@@ -1325,7 +1329,7 @@ function Inventory({
           {!pageLoading && !error && result.items.map((asset) => category === "components"
             ? <ComponentTableRow key={asset.id} asset={asset} onClick={() => onOpenAsset(asset.id)} />
             : <AssetTableRow key={asset.id} asset={asset} onClick={() => onOpenAsset(asset.id)} />)}
-          {pageLoading && <div className="inventory-loading"><RefreshCw /><span>Loading {copy.label.toLowerCase()}…</span></div>}
+          {pageLoading && <LoadingState layout="table" label={`Loading ${copy.label.toLowerCase()}…`} />}
           {error && <div className="empty-state"><CircleAlert /><strong>Inventory could not be loaded</strong><span>{error}</span></div>}
           {!pageLoading && !error && result.items.length === 0 && <div className="empty-state"><Search /><strong>No {copy.label.toLowerCase()} match these filters</strong><span>Try another name or clear the selected filters.</span></div>}
         </div>
@@ -1479,7 +1483,7 @@ function FindingDrawer({ findingId, tab, onTab, onClose }: { findingId: string; 
   }, [findingId]);
 
   return <DetailDrawer className="resource-drawer finding-drawer" label="Finding detail" onClose={onClose}>
-    {!detail && !error ? <LoadingState compact /> : error ? <ErrorState message={error} subject="finding" /> : detail && <>
+    {!detail && !error ? <LoadingState layout="drawer" label="Loading finding…" /> : error ? <ErrorState message={error} subject="finding" /> : detail && <>
       <div className="drawer-header finding-drawer-header"><span className={`finding-icon large severity-${detail.severity}`}><CircleAlert /></span><div><span>{detail.class_name}</span><h2>{detail.title}</h2><p>{detail.rule_uid} · {detail.connector_id}</p></div><span className={`severity-badge ${detail.severity}`}>{titleCase(detail.severity)}</span></div>
       <div className="finding-summary-strip"><span className={`finding-state ${detail.state}`}>{titleCase(detail.state)}</span><span><strong>{detail.resources.length}</strong> affected {detail.resources.length === 1 ? "resource" : "resources"}</span><span><strong>{Object.keys(detail.compliance).length}</strong> frameworks</span><span>Last seen <strong>{formatTime(detail.last_seen_at)}</strong></span></div>
       <div className="drawer-tabs">{(["overview", "evidence", "history"] as const).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => onTab(item)}>{titleCase(item)}{item === "history" && <small>{detail.observations.length}</small>}</button>)}</div>
@@ -1690,16 +1694,16 @@ function VulnerabilityImportPanel({
         <p>Upload native Syft and Grype JSON generated for the same exact deployed artifact. Denali verifies that both reports identify the same container image before attaching their evidence.</p>
       </div>
       <div className="vulnerability-import-fields">
-        <label><span>Observed workload</span><select value={targetAssetId} onChange={(event) => setTargetAssetId(event.target.value)}>{workloads.map((workload) => <option key={workload.id} value={workload.id}>{workload.display_name ?? workload.natural_key}</option>)}</select></label>
+        <label><span>Observed workload</span><select disabled={submitting} value={targetAssetId} onChange={(event) => setTargetAssetId(event.target.value)}>{workloads.map((workload) => <option key={workload.id} value={workload.id}>{workload.display_name ?? workload.natural_key}</option>)}</select></label>
         <label className="scan-file"><span>Syft JSON</span><input type="file" accept="application/json,.json" disabled={submitting} onChange={(event) => void loadReport(event.target.files?.[0], "syft", setSyftReport, setSyftName)} /><small>{syftName || "Choose the SBOM generated by Syft."}</small></label>
         <label className="scan-file"><span>Grype JSON</span><input type="file" accept="application/json,.json" disabled={submitting} onChange={(event) => void loadReport(event.target.files?.[0], "grype", setGrypeReport, setGrypeName)} /><small>{grypeName || "Choose the matching Grype vulnerability report."}</small></label>
       </div>
       <div className="vulnerability-import-actions">
-        <label className="authoritative-toggle"><input type="checkbox" checked={authoritative} onChange={(event) => setAuthoritative(event.target.checked)} /><span><strong>Authoritative complete scan</strong><small>Allows a complete Grype report to resolve this scanner source’s missing prior observations.</small></span></label>
+        <label className="authoritative-toggle"><input type="checkbox" disabled={submitting} checked={authoritative} onChange={(event) => setAuthoritative(event.target.checked)} /><span><strong>Authoritative complete scan</strong><small>Allows a complete Grype report to resolve this scanner source’s missing prior observations.</small></span></label>
         <button className="primary-action" disabled={submitting || !targetAssetId || !syftReport || !grypeReport} onClick={() => void submitImport()}>{submitting ? "Importing…" : "Import evidence"}</button>
       </div>
-      {message && <div className="vulnerability-import-status complete"><CircleCheck />{message}</div>}
-      {error && <div className="vulnerability-import-status error"><CircleAlert />{error}</div>}
+      {message && <div className="vulnerability-import-status complete" role="status"><CircleCheck />{message}</div>}
+      {error && <div className="vulnerability-import-status error" role="alert"><CircleAlert />{error}</div>}
     </details>
   );
 }
@@ -1733,7 +1737,7 @@ function VulnerabilityDrawer({ vulnerabilityId, tab, onTab, onClose, onOpenAsset
 
   const winner = detail?.observations[0];
   return <DetailDrawer className="resource-drawer vulnerability-drawer" label="Vulnerability detail" onClose={onClose}>
-    {!detail && !error ? <LoadingState compact /> : error ? <ErrorState message={error} subject="vulnerability" /> : detail && winner && <>
+    {!detail && !error ? <LoadingState layout="drawer" label="Loading vulnerability…" /> : error ? <ErrorState message={error} subject="vulnerability" /> : detail && winner && <>
       <div className="drawer-header vulnerability-drawer-header"><span className={`finding-icon large severity-${winner.severity}`}><Bug /></span><div><span>SOFTWARE VULNERABILITY</span><h2>{detail.vulnerability_id}</h2><p>{detail.component.display_name ?? detail.component.natural_key}</p></div><span className={`severity-badge ${winner.severity}`}>{titleCase(winner.severity)}</span></div>
       <div className="finding-summary-strip"><span className={`finding-state ${detail.state}`}>{titleCase(detail.state)}</span><span>CVSS <strong>{winner.cvss_score?.toFixed(1) ?? "Unknown"}</strong></span><span><strong>{detail.observations.filter((item) => !item.withdrawn_at).length}</strong> active sources</span><span>Last seen <strong>{formatTime(detail.last_seen_at)}</strong></span></div>
       <div className="drawer-tabs">{(["overview", "evidence", "sources"] as const).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => onTab(item)}>{titleCase(item)}{item === "sources" && <small>{detail.observations.length}</small>}</button>)}</div>
@@ -1879,7 +1883,7 @@ function IssueDrawer({ issueId, tab, onTab, onClose }: { issueId: string; tab: I
   }, [detail, onTab, tab]);
 
   return <DetailDrawer className="resource-drawer issue-drawer" label="Issue detail" onClose={onClose}>
-    {!detail && !error ? <LoadingState compact /> : error ? <ErrorState message={error} subject="issue" /> : detail && (() => {
+    {!detail && !error ? <LoadingState layout="drawer" label="Loading issue…" /> : error ? <ErrorState message={error} subject="issue" /> : detail && (() => {
       const temporal = isTemporalIssue(detail);
       const tabs: IssueDetailTab[] = detail.path_edges.length > 0 ? ["overview", "path", "evidence"] : ["overview", "evidence"];
       const evidenceCount = detail.findings.length + detail.path_edges.length + detail.detections.length + detail.activities.length;
@@ -2001,7 +2005,7 @@ function CodeToCloud({
     </section>
 
     <section className="panel correlation-observability">
-      <div className="correlation-observability-head"><div><span className="eyebrow">CORRELATION COVERAGE</span><h3>Every candidate has a disposition.</h3><p>Source collection and analysis health stay separate from proven deployment links.</p></div><div><strong>{correlationTotals.declarations}</strong><span>declarations evaluated</span></div></div>
+      <div className="correlation-observability-head"><div><h3>Repository analysis</h3><p>Track how many source declarations match observed cloud workloads.</p></div><div><strong>{correlationTotals.declarations}</strong><span>declarations evaluated</span></div></div>
       <div className="correlation-status-grid"><div className="proven"><small>Proven</small><strong>{correlationTotals.proven}</strong><span>Exact code + control-plane join</span></div><div className="ambiguous"><small>Ambiguous</small><strong>{correlationTotals.ambiguous}</strong><span>No relationship emitted</span></div><div><small>Unmatched</small><strong>{correlationTotals.unmatched}</strong><span>No exact current identifier match</span></div><div><small>Repositories</small><strong>{observations.length}</strong><span>{observations.filter((item) => item.source_state === "failed" || item.analysis_state === "failed").length} failed collections</span></div></div>
       {observations.length > 0 ? <div className="correlation-observation-list">{observations.map((observation) => <details key={`${observation.connection_id}:${observation.repository_natural_key}`} open={observation.source_state === "failed" || observation.analysis_state === "partial" || observation.analysis_state === "failed"}><summary><span className={`correlation-observation-state ${observation.source_state === "failed" || observation.analysis_state === "failed" ? "failed" : observation.analysis_state === "partial" ? "partial" : "complete"}`}>{observation.source_state === "failed" || observation.analysis_state === "failed" ? <CircleAlert /> : observation.analysis_state === "partial" ? <CircleHelp /> : <CircleCheck />}</span><span><strong>{observation.repository_name ?? observation.repository_natural_key}</strong><small>{observation.evidence?.payload.commit ? `Revision ${String(observation.evidence.payload.commit).slice(0, 12)}` : "Revision unavailable"}</small></span><span className="correlation-observation-counts"><b>{observation.correlation_summary?.proven ?? 0} proven</b><small>{observation.correlation_summary?.ambiguous ?? 0} ambiguous · {observation.correlation_summary?.unmatched ?? 0} unmatched</small></span></summary><div className="correlation-candidates">{observation.source_detail && <p><CircleAlert /> Source: {collectionDiagnostic(observation.source_detail)}</p>}{observation.analysis_detail && <p><CircleHelp /> Analysis: {collectionDiagnostic(observation.analysis_detail)}</p>}{observation.correlation_candidates.map((candidate, index) => <div key={`${candidate.source_path}:${candidate.source_line}:${index}`} className={candidate.status}><span>{candidate.status === "proven" ? <CircleCheck /> : candidate.status === "ambiguous" ? <CircleHelp /> : <CircleAlert />}</span><div><strong>{candidate.deployment_identifier || candidate.construct_id}</strong>{candidate.resolution_detail && <small>{candidate.resolution_detail}</small>}<small>{titleCase(candidate.service)} · {candidate.source_path}:{candidate.source_line}</small><code>{candidate.matched_workloads.length > 0 ? candidate.matched_workloads.join(" · ") : "No exact observed workload match"}</code></div><b>{titleCase(candidate.status)}</b></div>)}</div></details>)}</div> : <div className="correlation-observability-empty"><CircleHelp /><span><strong>No repository analysis recorded</strong><small>Use Collect source & correlate on a configured GitHub connection.</small></span></div>}
     </section>
@@ -2200,6 +2204,7 @@ const GOOGLE_WORKSPACE_PLANES = {
 } as const;
 
 function ShadowAiPage({
+  onViewConnections,
   assets,
   activities,
   coverage,
@@ -2207,6 +2212,7 @@ function ShadowAiPage({
   onOpenAsset,
   onOpenActivity,
 }: {
+  onViewConnections: () => void;
   assets: Asset[];
   activities: RuntimeActivity[];
   coverage: Coverage[];
@@ -2299,8 +2305,18 @@ function ShadowAiPage({
   if (!hasEntraBoundary && !hasWorkspaceBoundary) {
     return <div className="page-stack shadow-ai-page">
       <section className="page-intro"><div><h2>AI application discovery</h2><p>Directory coverage is unavailable for this workspace.</p></div><div className="result-count"><strong>N/A</strong><span>directory application coverage</span></div></section>
-      <section className="panel applicability-boundary"><CircleHelp /><div><span className="eyebrow">NOT ASSESSED</span><h3>No workforce directory is connected</h3><p>Connect Microsoft Entra or Google Workspace to review application access and consent.</p></div></section>
-      <section className="shadow-principle"><ShieldCheck /><div><strong>Other connected evidence remains available.</strong><span>Source, deployment, identity, model, component, posture, and runtime evidence remain independently reviewable.</span></div></section>
+      <section className="panel applicability-boundary">
+        <span className="directory-icon"><AppWindow aria-hidden="true" /></span>
+        <div>
+          <span className="eyebrow">Not assessed</span>
+          <h3>No workforce directory is connected</h3>
+          <p>Connect Microsoft Entra or Google Workspace to review application access and consent.</p>
+          <button type="button" className="primary-action" onClick={onViewConnections}>
+            <CloudCog aria-hidden="true" /> View connections
+          </button>
+        </div>
+      </section>
+      <p className="fixture-note"><ShieldCheck size={16} aria-hidden="true" />You can still review evidence from other connected sources.</p>
     </div>;
   }
 
@@ -2427,7 +2443,7 @@ function RuntimeActivityPage({
       <button onClick={onToggleFixtures}>{includeFixtures ? "Hide demo data" : "Include demo data"}</button>
     </section>}
     <section className="panel runtime-session-panel">
-      <div className="panel-heading"><div><span className="eyebrow">AGENT EXECUTION GRAPH</span><h3>Agent sessions</h3><p>Ordered provider-native spans correlated to exact agents, models, tools, resources, and detections.</p></div><span className="result-count"><strong>{sessions.length}</strong><small>recent sessions</small></span></div>
+      <div className="panel-heading"><div><h3>Agent sessions</h3><p>Follow the sequence of calls across agents, models, tools and resources.</p></div><span className="result-count"><strong>{sessions.length}</strong><small>recent sessions</small></span></div>
       <div className="runtime-session-table" role="table" aria-label="Agent runtime sessions">
         <div className="runtime-session-table-head" role="row"><span>Agent session</span><span>Execution</span><span>Calls</span><span>Evidence</span><span>Started</span><span /></div>
         {sessions.map((session) => <button className="runtime-session-row" role="row" key={session.session_key} onClick={() => onOpenSession(session.session_key)}>
@@ -2515,7 +2531,7 @@ function RuntimeSessionDrawer({
   };
 
   return <DetailDrawer className="resource-drawer runtime-session-drawer" label="Agent session investigation" onClose={onClose}>
-    {!detail && !error ? <LoadingState compact /> : error ? <ErrorState message={error} subject="agent session" /> : detail && <>
+    {!detail && !error ? <LoadingState layout="drawer" label="Loading agent session…" /> : error ? <ErrorState message={error} subject="agent session" /> : detail && <>
       <div className="drawer-header runtime-drawer-header"><span className="asset-icon large violet"><Waypoints /></span><div><span>{titleCase(detail.provider)} AGENT SESSION</span><h2>{detail.agent_names?.join(", ") || "Unresolved agent"}</h2><p>{detail.account_uid ?? "Account unavailable"} · {detail.region ?? "unknown region"}</p></div><span className={`outcome-badge ${detail.outcome}`}>{titleCase(detail.outcome)}</span></div>
       <div className="finding-summary-strip"><span><strong>{detail.activity_count}</strong> spans</span><span><strong>{detail.tool_invocation_count}</strong> tool calls</span><span><strong>{detail.correlated_entity_count}</strong> correlated entities</span><span><strong>{detail.detection_count}</strong> detections</span></div>
       <div className="drawer-content"><div className="detail-stack">
@@ -2548,7 +2564,7 @@ function RuntimeActivityDrawer({ activityId, tab, onTab, onClose, onOpenAsset }:
   const Icon = activity?.icon ?? Activity;
   const correlated = detail?.entities.filter((entity) => entity.asset_id !== null).length ?? 0;
   return <DetailDrawer className="resource-drawer runtime-drawer" label="Runtime activity detail" onClose={onClose}>
-    {!detail && !error ? <LoadingState compact /> : error ? <ErrorState message={error} subject="runtime activity" /> : detail && activity && <>
+    {!detail && !error ? <LoadingState layout="drawer" label="Loading runtime activity…" /> : error ? <ErrorState message={error} subject="runtime activity" /> : detail && activity && <>
       <div className="drawer-header runtime-drawer-header"><span className={`asset-icon large ${activity.color}`}><Icon /></span><div><span>{activity.label}</span><h2>{detail.title}</h2><p>{detail.provider} · {detail.source_uid}</p></div><span className={`outcome-badge ${detail.outcome}`}>{titleCase(detail.outcome)}</span></div>
       <div className="finding-summary-strip"><span><strong>{formatTime(detail.occurred_at)}</strong></span><span><strong>{detail.entities.length}</strong> observed entities</span><span><strong>{correlated}</strong> inventory correlated</span><span>{titleCase(detail.provider)}</span></div>
       <div className="drawer-tabs">{(["overview", "evidence"] as const).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => onTab(item)}>{titleCase(item)}{item === "overview" && <small>{detail.entities.length}</small>}</button>)}</div>
@@ -2614,7 +2630,7 @@ function RuntimeDetectionsPage({
     </section>
     <section className="detection-coverage-grid" aria-label="Detection rule coverage">
       {applicableEvaluations.map((item) => <div className={`detection-coverage-card ${item.state}`} key={item.rule_uid}><span className="detection-coverage-icon">{item.state === "complete" ? <CircleCheck /> : <CircleAlert />}</span><div><strong>{detectionRuleName(item.rule_uid)}</strong><small>{item.rule_uid}</small><p>{item.detail ?? `${item.confirmed_detections} confirmed; ${item.incomplete_candidates} incomplete candidates.`}</p></div><span className="detection-coverage-state">{titleCase(item.state)}</span></div>)}
-      {applicableEvaluations.length === 0 && <div className="lineage-trust-banner detection-applicability-empty"><CircleHelp /><div><strong>No runtime detection rules apply to the collected sources</strong><p>Connect a supported activity source to evaluate its bounded behavior rules. This is an applicability boundary, not evidence that runtime risk is absent.</p></div><span>NOT APPLICABLE</span></div>}
+      {applicableEvaluations.length === 0 && <div className="lineage-trust-banner detection-applicability-empty"><CircleHelp /><div><strong>No runtime detection rules apply to the collected sources</strong><p>Connect a supported activity source to evaluate runtime behavior. Risk remains unassessed.</p></div><span>NOT APPLICABLE</span></div>}
     </section>
     <section className="panel detections-panel">
       <div className="filterbar">
@@ -2675,7 +2691,7 @@ function InvestigationsPage({ navigation, refreshVersion, onOpenInvestigation }:
     query: search, status, priority, ownership,
   }), [investigations, ownership, priority, search, status]);
 
-  if (loading && !summary) return <LoadingState />;
+  if (loading && !summary) return <LoadingState layout="list" label="Loading investigations…" />;
   if (error && !summary) return <ErrorState message={error} onRetry={load} subject="investigation casework" />;
   const metrics = summary ?? { total: 0, by_status: {}, active_by_priority: {}, unassigned_active: 0 };
   const urgent = (metrics.active_by_priority.critical ?? 0) + (metrics.active_by_priority.high ?? 0);
@@ -2732,7 +2748,7 @@ function InvestigationDrawer({ investigationId, detections, tab, onTab, onClose,
   }, [onChanged]);
 
   return <DetailDrawer className="resource-drawer casework-drawer" label="Investigation case detail" onClose={onClose}>
-    {!detail && !error ? <LoadingState compact /> : error ? <ErrorState message={error} subject="investigation case" /> : detail && <>
+    {!detail && !error ? <LoadingState layout="drawer" label="Loading investigation case…" /> : error ? <ErrorState message={error} subject="investigation case" /> : detail && <>
       <div className="drawer-header casework-drawer-header"><span className="asset-icon large teal"><ClipboardList /></span><div><span>INVESTIGATION CASE</span><h2>{detail.title}</h2><p>Version {detail.version} · opened {formatTime(detail.created_at)}</p></div><span className={`severity-badge ${detail.priority}`}>{titleCase(detail.priority)}</span></div>
       <div className="finding-summary-strip"><span className={`finding-state ${detail.status}`}>{titleCase(detail.status)}</span><span><strong>{detail.owner_user_id ? "Assigned" : "Unassigned"}</strong> ownership</span><span><strong>{detail.detection_count}</strong> linked detections</span><span><strong>{detail.events.length}</strong> retained events</span><span>Updated <strong>{formatTime(detail.updated_at)}</strong></span></div>
       <div className="drawer-tabs">{(["overview", "detections", "history"] as const).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => onTab(item)}>{titleCase(item)}{item === "detections" && <small>{detail.detection_count}</small>}{item === "history" && <small>{detail.events.length}</small>}</button>)}</div>
@@ -2880,7 +2896,7 @@ function RuntimeDetectionDrawer({ detectionId, evaluations, tab, onTab, onClose,
   }, [detectionId]);
   useEffect(() => { loadDetail(); }, [loadDetail]);
   return <DetailDrawer className="resource-drawer detection-drawer" label="Runtime detection detail" onClose={onClose}>
-    {!detail && !error ? <LoadingState compact /> : error ? <ErrorState message={error} subject="runtime detection" /> : detail && <>
+    {!detail && !error ? <LoadingState layout="drawer" label="Loading runtime detection…" /> : error ? <ErrorState message={error} subject="runtime detection" /> : detail && <>
       <div className="drawer-header detection-drawer-header"><span className="asset-icon large coral"><Gauge /></span><div><span>BEHAVIOR DETECTION</span><h2>{detail.title}</h2><p>{detail.rule_uid}</p></div><span className={`severity-badge ${detail.severity}`}>{titleCase(detail.severity)}</span></div>
       <div className="finding-summary-strip"><span className={`finding-state ${detail.state}`}>{titleCase(detail.state)}</span><span><strong>{Math.round(detail.confidence * 100)}%</strong> evidence confidence</span><span><strong>{detail.activities.length}</strong> activities</span><span><strong>{detail.assets.length}</strong> exact assets</span><span>Last seen <strong>{formatTime(detail.last_seen_at)}</strong></span></div>
       <div className="drawer-tabs">{(["overview", "investigation", "evidence"] as const).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => onTab(item)}>{titleCase(item)}{item === "evidence" && <small>{detail.activities.length + detail.assets.length}</small>}</button>)}</div>
@@ -4515,7 +4531,7 @@ function ResourceDrawer({
   const itemMeta = detail ? meta(detail.kind) : FALLBACK_META;
   const Icon = itemMeta.icon;
   return <DetailDrawer className="resource-drawer" label="Resource detail" onClose={onClose}>
-    {!detail && !error ? <LoadingState compact /> : error ? <ErrorState message={error} /> : detail && <>
+    {!detail && !error ? <LoadingState layout="drawer" label="Loading resource…" /> : error ? <ErrorState message={error} subject="resource" /> : detail && <>
       <div className="drawer-header"><span className={`asset-icon large ${itemMeta.color}`}><Icon /></span><div><span>{itemMeta.label}</span><h2>{detail.assertions[0]?.display_name ?? shortKey(detail.natural_key)}</h2><p>{detail.natural_key}</p></div><span className={`lifecycle-badge ${detail.lifecycle_state}`}><span />{titleCase(detail.lifecycle_state)}</span></div>
       {canWrite ? <div className="drawer-actions"><span>Governance</span>{(["approved", "unreviewed", "unwanted"] as const).map((status) => <button key={status} disabled={saving} className={detail.governance_status === status ? "active" : ""} onClick={() => void updateGovernance(status)}>{status === "approved" ? <CircleCheck /> : status === "unwanted" ? <CircleAlert /> : <CircleHelp />}{titleCase(status)}</button>)}</div> : <div className="drawer-read-only"><ShieldCheck /> Governance is read-only for organization members.</div>}
       <div className="drawer-tabs">{(["overview", "relationships", "evidence"] as const).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => onTab(item)}>{titleCase(item)}{item === "relationships" && <small>{detail.relationships.length}</small>}{item === "evidence" && <small>{detail.assertions.length}</small>}</button>)}</div>
@@ -4652,7 +4668,15 @@ function EvidenceTab({ detail }: { detail: AssetDetail }) {
 function DetailSection({ title, children }: { title: string; children: React.ReactNode }) { return <section className="detail-section"><h3>{title}</h3>{children}</section>; }
 function Property({ label, value, mono = false }: { label: string; value: string; mono?: boolean }) { return <div className={`property ${mono ? "mono" : ""}`}><span>{label}</span><strong>{value}</strong></div>; }
 
-function ErrorState({ message, onRetry, subject = "inventory" }: { message: string; onRetry?: () => void; subject?: string }) { return <div className="state-page"><CircleAlert /><h2>Denali could not load {subject}</h2><p>{message}</p>{onRetry && <button onClick={() => void onRetry()}><RefreshCw />Try again</button>}</div>; }
-function LoadingState({ compact = false }: { compact?: boolean }) { return <div className={`loading-state ${compact ? "compact" : ""}`}><Mountain /><span /><p>Mapping the AI system…</p></div>; }
+function ErrorState({ message, onRetry, subject }: { message: string; onRetry?: () => void; subject: string }) {
+  return (
+    <div className="state-page panel" role="alert">
+      <CircleAlert aria-hidden="true" />
+      <h2>Denali could not load {subject}</h2>
+      <p>{message}</p>
+      {onRetry && <button type="button" onClick={() => void onRetry()}><RefreshCw aria-hidden="true" />Try again</button>}
+    </div>
+  );
+}
 
 export default App;

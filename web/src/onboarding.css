@@ -1,0 +1,280 @@
+/* Source selection, shared connections and native setup use the same form rhythm. */
+.connection-onboarding-wizard {
+  container: onboarding / inline-size;
+  margin-inline: auto;
+  padding: var(--spacing-lg);
+  gap: var(--spacing-lg);
+  grid-template-columns: minmax(0, 1fr);
+}
+.connection-wizard-heading h3 {
+  font-size: var(--heading-md-font-size);
+  line-height: var(--heading-md-line-height);
+  margin: 0 0 var(--spacing-2xs);
+  outline: none; /* Programmatic focus when opening setup. */
+}
+.connection-wizard-heading p, .connection-create-head p, .shared-aws-pilot-heading p {
+  font-size: var(--body-sm-font-size);
+  line-height: var(--body-sm-line-height);
+  color: var(--muted);
+}
+.connection-wizard-heading .drawer-close {
+  width: var(--spacing-2xl);
+  height: var(--spacing-2xl);
+  padding: 0;
+  color: var(--muted);
+  border-color: var(--line);
+}
+.connection-provider-picker {
+  grid-template-columns: repeat(auto-fit, minmax(min(7rem, 100%), 1fr));
+  gap: var(--spacing-xs);
+}
+.connection-provider-picker .connection-provider-tab {
+  position: relative;
+  display: grid;
+  grid-template-rows: var(--spacing-xl) auto;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  justify-items: center;
+  padding: var(--spacing-sm) var(--spacing-xs);
+  gap: var(--spacing-xs);
+  text-align: center;
+  text-wrap: balance;
+  font-size: var(--body-xs-font-size);
+  line-height: var(--body-xs-line-height);
+  font-weight: var(--font-weight-medium);
+  border-radius: var(--border-radius-xs);
+  border-color: var(--line);
+  background: var(--panel);
+  transition: border-color var(--motion-fast) var(--ease-out), background-color var(--motion-fast) var(--ease-out);
+}
+.connection-provider-picker button.active[aria-selected="true"] {
+  box-shadow: none;
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+.connection-provider-tab-icon {
+  width: var(--spacing-xl);
+  height: var(--spacing-xl);
+  padding: var(--spacing-2xs);
+  background: var(--color-role-foreground-on-color);
+  border-radius: var(--border-radius-xs);
+}
+.provider-selected {
+  position: absolute;
+  top: var(--spacing-xs);
+  right: var(--spacing-xs);
+  width: var(--spacing-md);
+  height: var(--spacing-md);
+  stroke-width: 2.5;
+  color: var(--accent);
+}
+.connection-journey {
+  display: flex;
+  justify-content: space-between;
+  padding: var(--spacing-md);
+  gap: var(--spacing-sm);
+}
+.connection-journey li {
+  gap: var(--spacing-xs);
+  font-size: var(--body-xs-font-size);
+  line-height: var(--body-xs-line-height);
+}
+.connection-journey li strong { font-weight: var(--font-weight-medium); }
+.connection-journey li:not(:last-child) { flex: 1; }
+.connection-journey li:not(:last-child)::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+.connection-journey li.current > span { background: var(--color-role-surface-action-default); color: var(--color-role-foreground-on-color); border: 0; }
+.connection-journey li.attention > span { background: var(--color-role-status-high-subtle); border-color: transparent; }
+.connection-onboarding-wizard .connection-journey { background: var(--canvas); border: 0; }
+.connection-method-note, .connection-setup-card {
+  background: var(--canvas);
+  border-color: var(--line);
+  box-shadow: none;
+  padding: var(--spacing-md);
+  border-radius: var(--border-radius-xs);
+}
+.connection-method-note p { margin: var(--spacing-2xs) 0 0; }
+.connection-onboarding-wizard .connection-method-note button { padding: var(--spacing-xs) var(--spacing-sm); }
+.connection-method-note strong, .connection-detail .connection-section h4 { font-size: var(--body-sm-font-size); }
+.connector-security-note { padding-top: var(--spacing-md); border-top: 1px solid var(--line); color: var(--muted); }
+.connection-provider-panel .connection-create { padding: 0; box-shadow: none; }
+.connection-create-head :is(.provider-mark, div > span) { display: none; }
+.connection-create-head h3, .shared-aws-pilot-heading h3, .connection-detail-head h3 {
+  font-size: var(--heading-xs-font-size);
+  line-height: var(--heading-xs-line-height);
+  margin: 0 0 var(--spacing-2xs);
+}
+.shared-aws-pilot-heading > button { flex: none; }
+.connection-onboarding-wizard .connection-form-grid, .connection-wizard-adapter .shared-aws-pilot-form {
+  gap: var(--spacing-md);
+}
+.connection-onboarding-wizard :is(.connector-field, .connection-form-grid label > span, .connector-choice-copy > strong, fieldset legend) {
+  color: var(--ink);
+  font-weight: var(--font-weight-medium);
+  font-size: var(--body-sm-font-size);
+}
+.connection-onboarding-wizard :is(.connection-form-grid small, .connector-field-hint, .connector-choice-copy small) { color: var(--muted); }
+.connections-page :is(.connection-onboarding-wizard, .connection-detail) :is(input, textarea, select):not([type="checkbox"], [type="radio"]) {
+  font-size: var(--body-sm-font-size);
+  padding: var(--spacing-xs) var(--spacing-sm);
+  border-radius: var(--border-radius-xs);
+}
+.connection-onboarding-wizard .connector-evidence-picker {
+  padding: 0;
+  border: 0;
+}
+.connection-onboarding-wizard .connector-evidence-picker legend { padding: 0; margin-bottom: var(--spacing-xs); }
+.connection-onboarding-wizard .connector-choice-grid .connector-choice {
+  padding: var(--spacing-sm);
+  gap: var(--spacing-sm);
+  border-color: var(--line);
+  transition: border-color var(--motion-fast) var(--ease-out), background-color var(--motion-fast) var(--ease-out);
+}
+.connection-onboarding-wizard .connector-choice-grid .connector-choice[data-selected="true"] {
+  background: var(--accent-soft);
+  border-color: transparent;
+}
+.connection-onboarding-wizard .connector-choice-grid .connector-choice:hover:has(input:enabled) { border-color: var(--accent); }
+.connection-onboarding-wizard .connector-choice:has(input:disabled) { opacity: 1; }
+.connection-onboarding-wizard .connector-required {
+  display: inline-block;
+  margin-left: var(--spacing-xs);
+  color: var(--accent);
+  font-size: var(--body-xs-font-size);
+}
+.connection-form-actions, .connector-form > .connector-actions {
+  flex-wrap: wrap;
+  margin-top: var(--spacing-md);
+  padding-top: var(--spacing-md);
+  border-top: 1px solid var(--line);
+}
+.connections-page :is(.connection-detail, .connection-onboarding-wizard) :is(.primary-action, .secondary-action, .connector-actions button, .connection-form-actions button) {
+  min-height: var(--spacing-2xl);
+  font-size: var(--body-sm-font-size);
+  max-width: 100%;
+  white-space: normal;
+}
+
+/* Use the width of the detail pane, which can be narrow even on desktop. */
+.connection-detail-stack { container: source-detail / inline-size; }
+.connection-detail { --detail-inset: var(--spacing-lg); overflow-wrap: anywhere; }
+.connection-detail-head, .connection-section, .connection-safeguards { padding: var(--spacing-md) var(--detail-inset); }
+.connection-detail-head { min-height: 0; gap: var(--spacing-sm); }
+.connection-detail-head .connection-health { flex-shrink: 0; }
+.connection-detail > :is(p, ul, .connection-launch-actions), .connection-permissions { margin-inline: var(--detail-inset); }
+.connection-detail .setup-progress { padding: var(--spacing-xs) var(--detail-inset); }
+.connection-detail .setup-progress > div { padding: var(--spacing-md) 0 var(--spacing-md) var(--spacing-3xl); }
+.connection-detail .setup-progress > div > span { width: var(--spacing-xl); height: var(--spacing-xl); }
+.connection-detail .setup-progress > div::before { left: var(--spacing-md); background: var(--line); }
+.connection-detail :is(.setup-progress small, .connection-section small, .connection-unknown small, .connection-permissions code, .connection-safeguards span, .connection-copy-feedback, .region-discovery p, .rollup-counts b, .github-validation-overview span, .connection-setup-card-head > span, .azure-subscriptions code) {
+  font-size: var(--body-xs-font-size);
+  line-height: 1.5;
+}
+.connection-detail :is(.validation-summary, .connection-unknown, .validation-grid, .validation-plane-rollup, .connection-safeguards, .connection-setup-card) strong {
+  font-size: var(--body-sm-font-size);
+  line-height: 1.4;
+  font-weight: var(--font-weight-semibold);
+}
+.connection-detail :is(.validation-grid, .validation-plane-rollup, .github-plane-results) {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: var(--spacing-xs);
+}
+.connection-detail :is(.validation-grid, .validation-plane-rollup, .github-plane-results) > div {
+  border-color: var(--line);
+  min-height: 0;
+  padding: var(--spacing-sm);
+}
+.connection-detail .github-validation-toolbar { flex-wrap: wrap; align-items: flex-start; }
+.connection-detail .github-validation-toolbar [role="group"] { flex-wrap: wrap; }
+.connection-detail .github-validation-toolbar button, .connection-detail .connection-safeguards button {
+  min-height: var(--spacing-2xl);
+  padding-inline: var(--spacing-sm);
+  font-size: var(--body-xs-font-size);
+  font-weight: var(--font-weight-medium);
+}
+.connection-detail .github-validation-toolbar button.active { background: var(--accent-soft); color: var(--accent); }
+.connection-detail .github-validation-toolbar button span { color: inherit; }
+.connection-detail .connection-safeguards code { color: var(--muted); font-size: var(--body-xs-font-size); }
+.connection-detail .github-repository-validation > summary strong, .connection-detail .github-repository-counts b {
+  font-size: var(--body-xs-font-size);
+}
+.connection-detail .connection-permissions code { min-width: 0; }
+.connection-detail .connection-section summary { font-size: var(--body-xs-font-size); font-weight: var(--font-weight-medium); }
+.connection-detail .connection-safeguards { background: var(--canvas); }
+
+/* Avoid stacked banners obscuring controls during simultaneous operations. */
+.connection-background-status, .connections-page .connection-operation-status {
+  box-shadow: none;
+  padding: var(--spacing-md);
+  border-radius: var(--border-radius-sm);
+}
+.workspace:has(.connection-operation-status) .connection-background-status,
+.connection-background-status:has(.connection-background-operations button:nth-child(3)) { position: static; }
+.connections-page .connection-operation-status {
+  background: var(--panel);
+  border-color: var(--line);
+}
+.connection-background-heading > span, .connection-operation-status .connection-operation-icon {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.connection-operation-status .connection-operation-copy > span, .connection-background-operations .connection-background-phase {
+  color: var(--accent);
+  font-weight: var(--font-weight-medium);
+  letter-spacing: normal;
+}
+.connection-background-operations .connection-background-phase { background: var(--accent-soft); }
+.connection-operation-copy > strong, .connection-background-status .connection-background-operations strong, .connection-background-heading strong, .connection-submit-status strong {
+  font-size: var(--body-sm-font-size);
+  font-weight: var(--font-weight-semibold);
+}
+.connection-operation-copy :is(span, small, li), .connection-background-status :is(small, p, .connection-background-phase), .connection-submit-status small {
+  font-size: var(--body-xs-font-size);
+  line-height: 1.5;
+}
+.connection-operation-copy li { font-weight: var(--font-weight-medium); }
+.connection-operation-copy li:is(.complete, .current, .attention) { border-color: transparent; background: var(--canvas); }
+.connection-operation-copy li.current { color: var(--accent); background: var(--accent-soft); }
+
+@container onboarding (max-width: 52rem) {
+  .connection-provider-picker { grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr)); }
+  .connection-provider-picker .connection-provider-tab { padding: var(--spacing-xs); }
+}
+@container onboarding (max-width: 32rem) {
+  .connection-provider-picker { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .connection-provider-picker .connection-provider-tab:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .shared-aws-pilot-heading { flex-direction: column; gap: var(--spacing-xs); }
+  .connection-form-actions > button { flex: 1 1 auto; }
+}
+@container source-detail (max-width: 38rem) {
+  .connection-detail { --detail-inset: var(--spacing-md); }
+  .connection-detail .setup-progress > div { padding-left: var(--spacing-2xl); }
+  .connection-detail :is(.github-validation-toolbar, .connection-completion-actions) { flex-direction: column; align-items: flex-start; }
+  .connection-detail .connection-command-field { grid-template-columns: minmax(0, 1fr); }
+  .connection-detail .github-repository-validation > summary { grid-template-columns: var(--spacing-lg) minmax(0, 1fr) auto; }
+  .connection-detail .github-plane-statuses { grid-column: 2 / -1; }
+  .connection-detail .github-validation-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 780px) {
+  .connection-onboarding-wizard { padding: var(--spacing-md); gap: var(--spacing-md); }
+  .connection-onboarding-wizard .connection-form-grid { grid-template-columns: minmax(0, 1fr); }
+  .connection-journey { padding: var(--spacing-sm); gap: var(--spacing-xs); }
+  .connection-journey li { align-items: center; text-align: center; flex: 1; }
+  .connection-journey li:not(:last-child)::after { display: none; }
+  .connections-page .connection-operation-status { grid-template-columns: auto 1fr; gap: var(--spacing-xs); }
+  .connection-operation-status .connection-operation-icon { width: var(--spacing-lg); height: var(--spacing-lg); }
+  .connection-detail .setup-progress .connection-launch-actions > :is(button, a) { width: 100%; }
+}
+@media (max-width: 780px), (max-height: 650px) {
+  .connection-background-status, .connection-operation-status { position: static; }
+}

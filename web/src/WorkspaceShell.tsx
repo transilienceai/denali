@@ -24,6 +24,10 @@ const pages: Record<Page, [string, LucideIcon]> = {
   profile: ["Profile & organization", UserRound],
 };
 
+export function pageLabel(page: Page) {
+  return pages[page][0];
+}
+
 const groups: { label: string; items: Page[] }[] = [
   { label: "Workspace", items: ["dashboard", "connections"] },
   { label: "Discover", items: ["inventory", "shadowAi", "codeToCloud"] },
@@ -125,7 +129,7 @@ export function WorkspaceShell({
           </button>
           <div className="page-trail">
             <span>{section}</span><ChevronRight size={14} aria-hidden />
-            <h1>{pages[page][0]}</h1>
+            <h1>{pageLabel(page)}</h1>
           </div>
           <div className="topbar-actions">
             <button className="icon-button refresh-button" aria-label="Refresh data" title="Refresh data"

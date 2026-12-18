@@ -5,7 +5,7 @@ import { ConnectionsPage } from "../../src/App";
 import { api, type ConnectionCatalog, type SharedGoogleWorkspaceTarget } from "../../src/api";
 import type { Connection } from "../../src/types";
 import { applyTheme } from "../../src/theme";
-import "../../src/styles.css";
+import "../../src/design-system.css";
 
 if (!import.meta.env.DEV || !["localhost", "127.0.0.1", "::1"].includes(window.location.hostname)) throw new Error("This synthetic preview is local development only.");
 

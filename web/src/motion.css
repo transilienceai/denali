@@ -1,0 +1,40 @@
+/* Animate the first paint of a view, never key a form or a table to a poll. */
+@media (prefers-reduced-motion: no-preference) {
+  .workspace > .page-stack,
+  .drawer-content > :first-child,
+  .profile-page [role="tabpanel"],
+  .connection-provider-panel > :first-child {
+    animation: view-enter var(--motion-enter) var(--ease-out);
+  }
+  .drawer-layer[open] .resource-drawer { animation: drawer-enter var(--motion-enter) var(--ease-out); }
+  .drawer-layer[open] .drawer-scrim { animation: surface-enter var(--motion-fast) ease-out; }
+  .coverage-ring svg { animation: ring-enter 420ms var(--ease-out); }
+  .composition-bar i { transform-origin: left; animation: bar-enter 360ms var(--ease-out); }
+  .spin { animation: busy-turn 1s linear infinite; }
+  .skeleton, .connector-skeleton { animation: breathe 1.3s ease-in-out alternate infinite; }
+
+  .app-shell :is(.primary-action, .secondary-action, .icon-button) {
+    transition: background-color var(--motion-fast) ease-out, border-color var(--motion-fast) ease-out,
+      scale var(--motion-fast) var(--ease-out);
+  }
+  .app-shell button:is(.primary-action, .secondary-action, .icon-button):enabled:active { scale: .98; }
+}
+
+@keyframes view-enter { from { translate: 0 4px; } }
+@keyframes surface-enter { from { opacity: 0; } }
+@keyframes drawer-enter { from { translate: 16px 0; } }
+@keyframes bar-enter { from { scale: 0 1; } }
+@keyframes ring-enter { from { opacity: .35; scale: .94; } }
+@keyframes busy-turn { to { rotate: 1turn; } }
+@keyframes breathe { from { opacity: .58; } to { opacity: 1; } }
+
+@media (prefers-reduced-motion: reduce) {
+  :is(.app-shell, .auth-shell, .drawer-layer),
+  :is(.app-shell, .auth-shell, .drawer-layer) *,
+  :is(.app-shell, .auth-shell, .drawer-layer) *::before,
+  :is(.app-shell, .auth-shell, .drawer-layer) *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,0 +1,115 @@
+/* Reserve the shape of the destination and announce just the operation. */
+.loading-status {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--spacing-xs);
+  font-size: var(--body-sm-font-size);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--body-sm-line-height);
+  color: var(--ink);
+  text-align: start;
+}
+.loading-status > svg {
+  flex: none;
+  width: var(--spacing-md);
+  height: var(--body-sm-line-height);
+  color: var(--accent);
+}
+.loading-status p {
+  margin: var(--spacing-2xs) 0 0;
+  color: var(--muted);
+  font-size: var(--body-xs-font-size);
+  font-weight: var(--font-weight-regular);
+}
+.loading-view { container: loading / inline-size; min-width: 0; }
+.loading-view > .loading-status { padding-block: var(--spacing-md) var(--spacing-lg); }
+.loading-overview > .loading-status { min-height: calc(var(--heading-lg-line-height) + var(--body-xs-line-height) + var(--spacing-xl)); }
+.loading-overview .skeleton-metric { padding-block: var(--spacing-md); gap: var(--spacing-md); }
+.loading-table > .loading-status { padding: var(--spacing-md) var(--spacing-lg); }
+.loading-drawer { padding: var(--spacing-lg); overflow: hidden; }
+.loading-drawer > .loading-status { padding: var(--spacing-xs) var(--spacing-4xl) var(--spacing-xl) 0; }
+.skeleton {
+  --overview-gap: var(--spacing-md);
+  display: grid;
+  gap: var(--overview-gap);
+}
+.skeleton .panel { overflow: hidden; padding: 0; }
+.skeleton :where(.skeleton-title, span) {
+  display: block;
+  background: var(--skeleton-fill);
+  height: var(--spacing-sm);
+  border-radius: var(--border-radius-2xs);
+}
+.skeleton .skeleton-title { width: min(44%, 12rem); margin: var(--spacing-lg); height: var(--spacing-md); }
+.skeleton .skeleton-metric {
+  display: grid;
+  gap: var(--spacing-sm);
+  padding: var(--spacing-lg);
+}
+.skeleton-metric > span:first-child { width: 62%; }
+.skeleton-metric > span:nth-child(2) { width: 32%; height: var(--spacing-xl); }
+.skeleton-metric > span:last-child { width: 75%; }
+.skeleton-rows > div {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 15%;
+  align-items: center;
+  gap: var(--spacing-sm);
+  border-top: 1px solid var(--line);
+  padding: var(--spacing-md) var(--spacing-lg);
+}
+.skeleton-rows span:first-child { width: var(--spacing-xl); height: var(--spacing-xl); border-radius: var(--border-radius-xs); }
+.skeleton-rows span:nth-child(2) { width: min(83%, 22rem); }
+.skeleton-rows > div:nth-child(even) span:nth-child(2) { width: min(61%, 16rem); }
+.skeleton-coverage {
+  display: grid;
+  grid-template-columns: 42% 1fr;
+  align-items: center;
+  gap: var(--spacing-lg);
+  border-top: 1px solid var(--line);
+  padding: var(--spacing-lg);
+}
+.skeleton-coverage > span {
+  aspect-ratio: 1;
+  height: auto;
+  border-radius: 50%;
+  background: none;
+  border: var(--spacing-md) solid var(--skeleton-fill);
+}
+.skeleton-coverage .skeleton-rows > div { padding: var(--spacing-sm) 0; border: 0; }
+.skeleton-coverage .skeleton-rows span:first-child { height: var(--spacing-xs); width: var(--spacing-xs); }
+.loading-connections .skeleton { grid-template-columns: minmax(240px, 32%) 1fr; align-items: start; }
+.loading-connections .panel:last-child .skeleton-rows > div { padding-block: var(--spacing-xl); }
+
+.state-page {
+  min-height: 20rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--spacing-sm);
+  padding: var(--spacing-lg);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.state-page > svg { width: var(--spacing-xl); height: var(--spacing-xl); color: var(--color-role-status-high-foreground); }
+.state-page h2 { margin: 0; font-size: var(--heading-sm-font-size); }
+.state-page p { max-width: 56ch; margin: 0; color: var(--muted); line-height: var(--body-sm-line-height); }
+.state-page button {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  cursor: pointer;
+  padding-inline: var(--spacing-md);
+  border: 0;
+}
+.state-page button svg { width: var(--spacing-md); }
+@container loading (max-width: 900px) {
+  .skeleton .overview-metrics { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .skeleton .overview-grid, .loading-connections .skeleton { grid-template-columns: minmax(0,1fr); }
+  .skeleton-coverage > span { width: min(100%, 10rem); justify-self: center; }
+}
+@container loading (max-width: 560px) {
+  .skeleton .skeleton-metric, .skeleton-rows > div { padding: var(--spacing-sm); }
+  .skeleton .skeleton-title { margin: var(--spacing-md); }
+  .skeleton .overview-metrics { gap: var(--spacing-xs); }
+}

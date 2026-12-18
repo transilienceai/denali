@@ -329,3 +329,182 @@
   .inventory-categories button { flex-direction: row; text-align: left; padding-block: var(--spacing-xs); }
   .inventory-categories button svg { display: block; }
 }
+
+/* Supporting panels inside discovery, lineage, assessment and monitoring. */
+:is(.correlation-observability-head, .panel-heading, .deployment-card-head, .vulnerability-import-copy) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-md);
+  padding: var(--spacing-md) var(--spacing-lg);
+  border-bottom: 1px solid var(--line);
+}
+:is(.correlation-observability-head, .runtime-session-panel .panel-heading, .shadow-activity-panel .panel-header,
+    .deployment-card-head, .vulnerability-import-copy) h3 {
+  margin: 0;
+  font-size: var(--heading-xs-font-size);
+  line-height: var(--heading-xs-line-height);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: -.02em;
+}
+:is(.correlation-observability-head, .panel-heading, .deployment-card-head, .vulnerability-import-copy) p {
+  margin: var(--spacing-2xs) 0 0;
+  color: var(--muted);
+  font-size: var(--body-xs-font-size);
+  line-height: var(--body-xs-line-height);
+}
+.page-stack .fixture-note,
+.runtime-session-panel .result-count small,
+.correlation-observability-head > div:last-child span,
+.correlation-status-grid :is(span, small),
+.correlation-observation-list :is(summary small, code, b),
+.correlation-candidates :is(small, strong),
+.correlation-observability-empty small,
+.deployment-card :is(small, code, .provenance-callout span, .repository-findings-head span, .deployment-evidence-grid span),
+.page-stack :is(.issue-coverage-banner, .shadow-principle, .detection-coverage-card) :is(small, p, span:not([class])) {
+  font-size: var(--body-xs-font-size);
+  line-height: var(--body-xs-line-height);
+  color: var(--muted);
+}
+.correlation-status-grid small { text-transform: none; letter-spacing: normal; font-weight: var(--font-weight-medium); }
+.correlation-status-grid strong, .correlation-observability-head > div:last-child strong {
+  font-size: var(--heading-md-font-size);
+  font-weight: var(--font-weight-semibold);
+}
+.correlation-status-grid .ambiguous strong, .correlation-candidates > div.ambiguous > :is(span, b) {
+  color: var(--color-role-status-medium-foreground);
+}
+.correlation-observation-state.failed {
+  background: var(--color-role-status-critical-subtle);
+  color: var(--color-role-status-critical-foreground);
+}
+.correlation-candidates > p { background: var(--canvas); }
+.correlation-candidates code { white-space: normal; overflow-wrap: anywhere; }
+.correlation-observability, .deployment-card { overflow-wrap: anywhere; }
+.correlation-observation-list summary:hover { background: var(--canvas); }
+.correlation-observability-empty strong, .correlation-observation-list summary strong,
+.lineage-trust-banner strong, .shadow-principle strong, .detection-coverage-card strong,
+.issue-coverage-banner strong, .deployment-card strong {
+  font-size: var(--body-sm-font-size);
+  line-height: var(--body-sm-line-height);
+  font-weight: var(--font-weight-semibold);
+}
+.deployment-card .lineage-node { box-shadow: none; border-color: var(--line); }
+.deployment-card .lineage-node:hover:not(.unknown) { border-color: var(--accent); background: var(--panel); }
+.deployment-card .lineage-node small, .deployment-card .lineage-arrow span {
+  color: var(--accent);
+  text-transform: none;
+  letter-spacing: normal;
+}
+.deployment-card .lineage-flow {
+  background-color: var(--canvas);
+  background-image: radial-gradient(var(--line) 1px, transparent 1px);
+}
+.lineage-trust-banner:not(.attention), .shadow-principle {
+  border: 1px solid var(--line);
+  color: var(--accent);
+  background: var(--panel);
+}
+.lineage-trust-banner.detection-applicability-empty > span {
+  color: var(--muted);
+  background: var(--canvas);
+}
+.applicability-boundary {
+  display: flex;
+  align-items: flex-start;
+  padding: var(--spacing-xl);
+  gap: var(--spacing-md);
+}
+.directory-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--spacing-3xl);
+  height: var(--spacing-3xl);
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-radius: var(--border-radius-sm);
+}
+.applicability-boundary .eyebrow { font-size: var(--body-xs-font-size); letter-spacing: normal; }
+.applicability-boundary h3 { margin: var(--spacing-2xs) 0; font-size: var(--heading-sm-font-size); }
+.applicability-boundary p { margin: 0 0 var(--spacing-md); color: var(--muted); line-height: var(--body-sm-line-height); }
+.applicability-boundary .primary-action { font-size: var(--body-sm-font-size); }
+
+/* Scanner import shares the input, feedback and keyboard affordances of setup. */
+.vulnerability-import-panel { container: scanner / inline-size; }
+.vulnerability-import-panel > summary, .vulnerability-import-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-md);
+  padding: var(--spacing-md) var(--spacing-lg);
+}
+.vulnerability-import-panel > summary { cursor: pointer; list-style: none; }
+.vulnerability-import-panel > summary::-webkit-details-marker { display: none; }
+.vulnerability-import-panel > summary svg { width: var(--spacing-md); flex: none; color: var(--muted); transition: rotate var(--motion-fast) var(--ease-out); }
+.vulnerability-import-panel[open] > summary svg { rotate: 90deg; }
+.vulnerability-import-panel[open] > summary { border-bottom: 1px solid var(--line); }
+.vulnerability-import-panel > summary span, .vulnerability-import-fields label, .authoritative-toggle > span {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: var(--spacing-2xs);
+}
+.vulnerability-import-panel small { font-size: var(--body-xs-font-size); color: var(--muted); line-height: var(--body-xs-line-height); overflow-wrap: anywhere; }
+.vulnerability-import-copy { display: block; }
+.vulnerability-import-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--spacing-md);
+  padding: var(--spacing-md) var(--spacing-lg);
+}
+.vulnerability-import-fields label > span { color: var(--ink); font-weight: var(--font-weight-medium); }
+.vulnerability-import-fields :is(select, input[type="file"]) {
+  width: 100%;
+  min-height: var(--spacing-2xl);
+  padding-inline: var(--spacing-xs);
+  border: 1px solid var(--color-role-border-subtle);
+  border-radius: var(--border-radius-xs);
+  font-size: var(--body-sm-font-size);
+}
+.vulnerability-import-fields input::file-selector-button {
+  border: 0;
+  border-radius: var(--border-radius-2xs);
+  background: var(--accent-soft);
+  color: var(--accent);
+  padding: var(--spacing-2xs) var(--spacing-xs);
+  margin: var(--spacing-2xs) var(--spacing-xs) var(--spacing-2xs) 0;
+  min-height: var(--spacing-xl);
+  cursor: pointer;
+}
+.authoritative-toggle { display: flex; align-items: flex-start; gap: var(--spacing-xs); cursor: pointer; }
+.authoritative-toggle input { accent-color: var(--accent); }
+.vulnerability-import-actions { border-top: 1px solid var(--line); }
+.vulnerability-import-status {
+  margin: 0 var(--spacing-lg) var(--spacing-md);
+  padding: var(--spacing-sm);
+  border-radius: var(--border-radius-xs);
+  display: flex;
+  align-items: center;
+  overflow-wrap: anywhere;
+  gap: var(--spacing-xs);
+}
+.vulnerability-import-status svg { flex: none; width: var(--spacing-md); }
+.vulnerability-import-status.complete { background: var(--green-soft); color: var(--green); }
+.vulnerability-import-status.error { background: var(--color-role-status-critical-subtle); color: var(--color-role-status-critical-foreground); }
+
+@container scanner (max-width: 780px) {
+  .vulnerability-import-fields { grid-template-columns: minmax(0, 1fr); }
+  .vulnerability-import-actions { flex-direction: column; align-items: stretch; }
+  .vulnerability-import-actions .primary-action { justify-content: center; }
+}
+@media (max-width: 780px) {
+  .applicability-boundary, .runtime-session-panel .panel-heading, .deployment-card-head {
+    flex-direction: column;
+    align-items: flex-start;
+    padding: var(--spacing-md);
+  }
+  .runtime-session-panel .result-count { max-width: none; }
+  .correlation-observation-counts { align-items: flex-start; }
+  .vulnerability-import-panel > :is(summary, div) { padding-inline: var(--spacing-md); }
+}

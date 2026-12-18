@@ -11,6 +11,8 @@ import type { Coverage } from "../src/types.ts";
 let dom: JSDOM;
 let vite: ViteDevServer;
 let createRoot: typeof import("react-dom/client").createRoot;
+let LoadingState: typeof import("../src/LoadingState.tsx").LoadingState;
+let LoadingStatus: typeof import("../src/LoadingState.tsx").LoadingStatus;
 let WorkspaceShell: typeof import("../src/WorkspaceShell.tsx").WorkspaceShell;
 let CollectionCoverage: typeof import("../src/CollectionCoverage.tsx").CollectionCoverage;
 let container: HTMLDivElement;
@@ -34,6 +36,7 @@ before(async () => {
     server: { middlewareMode: true, ws: false, watch: null },
     optimizeDeps: { noDiscovery: true },
   });
+  ({ LoadingState, LoadingStatus } = await vite.ssrLoadModule("/src/LoadingState.tsx"));
   ({ WorkspaceShell } = await vite.ssrLoadModule("/src/WorkspaceShell.tsx"));
   ({ CollectionCoverage } = await vite.ssrLoadModule("/src/CollectionCoverage.tsx"));
 });
@@ -162,4 +165,30 @@ test("only fully collected coverage can display 100%", async () => {
   assert.match(full.panel.textContent!, /100%/);
   const failed = await renderCoverage(["failed"]);
   assert.match(failed.panel.textContent!, /0 of 1 declared collection plane complete/);
+});
+
+test("loading views announce the requested work without exposing placeholder rows or results", async () => {
+  for (const layout of ["overview", "list", "connections", "table", "drawer"] as const) {
+    const label = `Loading ${layout}…`;
+    await act(async () => root.render(createElement(LoadingState, { layout, label })));
+    const statuses = container.querySelectorAll('[role="status"]');
+    assert.equal(statuses.length, 1);
+    assert.equal(statuses[0]!.textContent, label);
+    assert.equal(statuses[0]!.closest('[aria-hidden="true"]'), null);
+    assert.equal(container.textContent, label);
+    assert.ok(container.querySelector('.skeleton[aria-hidden="true"]'));
+    assert.equal(container.querySelector('button, input, [role="row"], [role="progressbar"]'), null);
+  }
+  await act(async () => root.render("Data ready"));
+  assert.equal(container.querySelector('[role="status"], .skeleton'), null);
+});
+
+test("an inline status can update its message without announcing a second loader", async () => {
+  await act(async () => root.render(createElement(LoadingStatus, { label: "Loading workspaces…" })));
+  const status = container.querySelector('[role="status"]');
+  assert.ok(status);
+  await act(async () => root.render(createElement(LoadingStatus, { label: "Checking access…", detail: "Reading permissions" })));
+  assert.equal(container.querySelector('[role="status"]'), status);
+  assert.match(status.textContent ?? "", /Checking access.*Reading permissions/);
+  assert.ok(status.querySelector('svg[aria-hidden="true"]'));
 });

@@ -2,7 +2,7 @@
   "version": 1,
   "product": "denali",
   "change": "no_external_change",
-  "reason": "Improve navigation, dashboard presentation, table layouts and detail drawers in the Denali browser UI using existing routes and evidence. No API, authorization or tenant behavior changes.",
+  "reason": "Unify the browser UI across navigation, loading states, dashboards, tables, drawers and connection setup. Reflect in-flight requests in progress indicators and prevent conflicting submissions using existing state. No API, authorization or tenant behavior changes.",
   "capabilities": [],
   "contract_files": [],
   "documentation_files": [],

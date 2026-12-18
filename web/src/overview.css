@@ -34,7 +34,7 @@
   position: relative;
   padding: var(--spacing-md) var(--overview-inset);
   gap: var(--spacing-2xs);
-  transition: border-color .15s ease, background-color .15s ease;
+  transition: border-color var(--motion-fast) var(--ease-out), background-color var(--motion-fast) var(--ease-out);
 }
 .overview-metric > span {
   display: flex;
@@ -64,7 +64,7 @@
   right: var(--spacing-md);
   bottom: var(--spacing-xl);
   color: var(--color-role-icon-content-muted);
-  transition: transform .15s ease;
+  transition: transform var(--motion-fast) var(--ease-out);
 }
 .overview-metric:is(:hover,:focus-visible) { border-color: var(--color-role-border-brand); }
 .overview-metric:is(:hover,:focus-visible) .metric-arrow { transform: translate(2px,-2px); color: var(--accent); }
@@ -102,7 +102,7 @@
   text-align: left;
   cursor: pointer;
   padding: var(--spacing-md) var(--overview-inset);
-  transition: background-color .15s ease;
+  transition: background-color var(--motion-fast) var(--ease-out);
 }
 .dashboard-page :is(.priority-row, .asset-mini-row, .composition-row, .golden-path-app):hover {
   background: color-mix(in srgb, var(--accent-soft) 55%, var(--panel));
@@ -280,8 +280,4 @@
   .coverage-breakdown { grid-template-columns: 1fr; }
   .coverage-breakdown dl { gap: var(--spacing-xs); }
   .metric-arrow { display: none; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .dashboard-page *, .app-shell .nav-button { transition: none; }
-  .app-shell .refresh-button svg { animation: none; }
 }

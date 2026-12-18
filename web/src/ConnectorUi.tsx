@@ -1,10 +1,11 @@
-import { CircleAlert, CloudCog, RefreshCw } from "lucide-react";
+import { CircleAlert, CloudCog } from "lucide-react";
 import { useId, type ReactNode } from "react";
+import { LoadingStatus } from "./LoadingState";
 
 /** A visible, announced placeholder; loading is never presented as an empty catalog. */
 export function ConnectorLoadingState({ label, detail, compact = false }: { label: string; detail?: string; compact?: boolean }) {
   return <div className={`connector-loading${compact ? " compact" : ""}`} aria-busy="true">
-    <div className="connector-loading-heading" role="status" aria-live="polite"><RefreshCw className="spin" aria-hidden="true" /><div><strong>{label}</strong>{detail && <p>{detail}</p>}</div></div>
+    <LoadingStatus label={label} detail={detail} />
     <div className="connector-skeleton" aria-hidden="true"><span /><span />{!compact && <div><span /><span /></div>}</div>
   </div>;
 }

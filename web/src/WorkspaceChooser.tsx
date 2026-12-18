@@ -1,5 +1,6 @@
 import { UserButton, useOrganizationList } from "@clerk/react";
 import { useEffect, useRef, useState } from "react";
+import { LoadingStatus } from "./LoadingState";
 
 type WorkspaceChoice = { id: string; name: string };
 
@@ -89,7 +90,7 @@ export default function WorkspaceChooser() {
   return <div className="auth-shell"><div className="auth-card workspace-chooser">
     <h1>Select a workspace</h1>
     <p>Choose an organization you belong to or accept an invitation.</p>
-    {loading ? <p role="status">Loading workspaces…</p> : <WorkspaceChoiceList
+    {loading ? <LoadingStatus label="Loading workspaces…" /> : <WorkspaceChoiceList
       memberships={memberships.map((item) => ({ id: item.organization.id, name: item.organization.name }))}
       invitations={invitations.map((item) => ({ id: item.id, name: item.publicOrganizationData.name }))}
       busyId={busyId}

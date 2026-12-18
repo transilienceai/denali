@@ -1,3 +1,4 @@
+import { LoadingState, LoadingStatus } from "./LoadingState";
 import {
   OrganizationSwitcher,
   useClerk,
@@ -97,12 +98,7 @@ export default function ProfilePage() {
   const isAdmin = cleanRole(membership?.role) === "admin";
 
   if (!userLoaded || !organizationLoaded || !user) {
-    return (
-      <div className="profile-loading">
-        <LoaderCircle className="spin" />
-        <span>Loading your workspace profile…</span>
-      </div>
-    );
+    return <LoadingState layout="list" label="Loading your workspace profile…" />;
   }
 
   return (
@@ -394,7 +390,7 @@ function AccountSection({
           <MonitorSmartphone />
         </header>
         {loadingSessions ? (
-          <div className="profile-inline-loading"><LoaderCircle className="spin" /> Loading sessions…</div>
+          <div className="profile-inline-loading"><LoadingStatus label="Loading sessions…" /></div>
         ) : sessions.length === 0 ? (
           <div className="profile-empty">No active sessions were returned by Clerk.</div>
         ) : (
@@ -830,7 +826,7 @@ function MembersSection({
           </div>
         )}
 
-        {memberships?.isLoading ? <div className="profile-inline-loading"><LoaderCircle className="spin" />Loading members…</div> : (
+        {memberships?.isLoading ? <div className="profile-inline-loading"><LoadingStatus label="Loading members…" /></div> : (
           <div className="profile-row-list">
             {members.map((member) => {
               const memberUserId = member.publicUserData?.userId;
@@ -861,7 +857,7 @@ function MembersSection({
 
       <section className="profile-card profile-wide-card">
         <header><div><span>Awaiting acceptance</span><h3>Pending invitations</h3></div><Mail /></header>
-        {invitations?.isLoading ? <div className="profile-inline-loading"><LoaderCircle className="spin" />Loading invitations…</div> : (
+        {invitations?.isLoading ? <div className="profile-inline-loading"><LoadingStatus label="Loading invitations…" /></div> : (
           <div className="profile-row-list">
             {pending.map((invitation) => (
               <div className="profile-data-row" key={invitation.id}>
