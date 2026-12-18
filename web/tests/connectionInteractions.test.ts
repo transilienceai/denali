@@ -551,6 +551,91 @@ test("the admitted AWS exact-resource option reveals exact pins and removes disc
   assert.equal(calls.native, 0);
 });
 
+test("Azure Repos blocks competing submissions while collecting and restores the previous state on rejection", async () => {
+  const row = detailFixture("azure_repos", false);
+  let requests = 0;
+  let rejectRequest!: (reason: Error) => void;
+  pageApi.collectAzureReposSource = () => {
+    requests += 1;
+    return new Promise((_resolve, reject) => { rejectRequest = reject; });
+  };
+  await mount({ initialConnections: [row], initialQuery: { connection: row.id } });
+  const collect = button("Collect source & correlate");
+  await click(collect);
+  assert.equal(collect.getAttribute("aria-busy"), "true");
+  assert.equal(collect.closest(".setup-progress > div")?.className, "current");
+  assert.deepEqual(timelineState(), ["complete", "complete", "current"]);
+  const actions = [collect, button("Validate again"), button("Disable")];
+  for (const action of actions) {
+    assert.ok(action.matches(":disabled"));
+    await click(action);
+  }
+  assert.equal(requests, 1);
+  assert.deepEqual(calls.localDisable, []);
+  const permissions = container.querySelector<HTMLDetailsElement>(".connection-permissions")!;
+  await click(permissions.querySelector("summary")!);
+  assert.ok(permissions.open);
+  await act(async () => rejectRequest(new Error("Unable to queue collection")));
+  assert.equal(collect.getAttribute("aria-busy"), "false");
+  assert.ok(actions.every((action) => !action.matches(":disabled")));
+  assert.match(container.textContent ?? "", /Unable to queue collection/);
+});
+
+function previouslyValidated(provider: Connection["provider"]) {
+  const row = detailFixture(provider, false);
+  row.last_validation = {
+    started_at: row.created_at, completed_at: row.updated_at, health_state: "healthy", credential_state: "passed",
+    account_id_observed: null, results: [], summary: "Previous validation passed",
+  };
+  return row;
+}
+
+function timelineState() {
+  const timeline = [...container.querySelectorAll(".setup-progress > div")];
+  assert.equal(timeline.filter((step) => step.getAttribute("aria-current") === "step").length, 1);
+  for (const step of timeline.slice(-2)) {
+    assert.equal(Boolean(step.querySelector(":scope > span svg")), step.className === "complete");
+  }
+  return timeline.slice(-3).map((step) => step.className);
+}
+
+for (const provider of ["aws", "azure", "gcp", "entra", "google_workspace", "github", "azure_repos"] as const) {
+  test(`${provider} restored validation keeps the previous result but removes stale completion markers`, async () => {
+    const row = previouslyValidated(provider);
+    row.validation_state = "running";
+    await mount({ initialConnections: [row], initialQuery: { connection: row.id } });
+    assert.deepEqual(timelineState(), ["complete", "current", "pending"]);
+    assert.match(container.textContent ?? "", /Previous validation passed/);
+  });
+}
+
+test("AWS waits for role deployment before marking validation as current", async () => {
+  const row = detailFixture("aws", false);
+  row.health_state = "unknown";
+  row.validation_state = "running";
+  await mount({ initialConnections: [row], initialQuery: { connection: row.id } });
+  assert.deepEqual(timelineState(), ["current", "pending", "pending"]);
+});
+
+test("the selected connection journey reflects a pending revalidation before the first poll", async () => {
+  const row = previouslyValidated("azure_repos");
+  row.last_source_collection = { connection_id: row.id, state: "complete", completed_at: row.updated_at, repository_count: 2, failed_count: 0, partial_count: 0, repositories: [] };
+  let rejectRequest!: (reason: Error) => void;
+  pageApi.validateConnection = () => new Promise((_resolve, reject) => { rejectRequest = reject; });
+  await mount({ initialConnections: [row], initialQuery: { connection: row.id } });
+  const steps = () => [...container.querySelectorAll(".connection-journey li")].map((step) => step.className);
+  assert.deepEqual(steps(), ["complete", "complete", "complete"]);
+  await click(button("Validate again"));
+  assert.deepEqual(steps(), ["complete", "current", "pending"]);
+  assert.deepEqual(timelineState(), steps());
+  assert.deepEqual([...container.querySelectorAll(".connection-health")].map((badge) => badge.textContent), ["Validating", "Validating"]);
+  assert.ok(button("Collect source & correlate").matches(":disabled"));
+  await act(async () => rejectRequest(new Error("Unable to queue validation")));
+  assert.deepEqual(steps(), ["complete", "complete", "complete"]);
+  assert.equal(container.querySelectorAll(".setup-progress > div.complete > span svg").length, 5);
+  assert.ok(!button("Collect source & correlate").matches(":disabled"));
+});
+
 function runtimeConnection(provider: "aws" | "azure", shared = true): Connection {
   return {
     ...attached, id: `${provider}-runtime`, provider, display_name: `${provider} runtime`, health_state: "healthy",

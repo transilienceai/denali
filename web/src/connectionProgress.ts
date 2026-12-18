@@ -25,9 +25,20 @@ const PROVIDER_LABELS: Record<Connection["provider"], string> = {
   google_workspace: "Google Workspace",
 };
 
-function busyAction(connection: Connection, busy: string | null) {
+export function busyAction(connection: Connection, busy: string | null) {
   const suffix = `:${connection.id}`;
   return busy?.endsWith(suffix) ? busy.slice(0, -suffix.length) : null;
+}
+
+/** Exact-resource access can pass while account-wide coverage stays partial. */
+export function accessVerified(connection: Connection) {
+  if (connection.health_state === "healthy") return true;
+  const validation = connection.last_validation;
+  return connection.configuration?.coverage_mode === "selected-resource"
+    && validation?.credential_state === "passed"
+    && validation.results?.length === 2
+    && validation.results.every((result) => result.state === "passed")
+    && connection.actions?.collect === true;
 }
 
 export function getConnectionProgress(connection: Connection, busy: string | null): ConnectionProgress | null {
@@ -71,7 +82,7 @@ export function getConnectionProgress(connection: Connection, busy: string | nul
   }
 
   if (collecting) {
-    const validationState: ConnectionProgressStepState = connection.health_state === "healthy" ? "complete" : "attention";
+    const validationState: ConnectionProgressStepState = accessVerified(connection) ? "complete" : "attention";
     const sourceProgress = githubSourceCollectionProgress(connection);
     return {
       phase: "collecting",

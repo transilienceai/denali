@@ -1,6 +1,7 @@
 import type { Connection } from "./types";
 import type { ConnectionCatalogItem } from "./api";
 import { connectionCollectionStatus } from "./connectionCollections.ts";
+import { accessVerified, getConnectionProgress, type ConnectionProgressStepState } from "./connectionProgress.ts";
 
 type ConnectionProvider = Connection["provider"];
 
@@ -59,21 +60,35 @@ export function connectionActionAvailable(connection: Connection, action: "valid
 
 export type ConnectionJourneyPhase = "grant" | "verify" | "collect";
 
-export function connectionJourney(connection?: Connection, phase: ConnectionJourneyPhase = "grant") {
-  const validationRunning = connection?.validation_state === "running";
-  const platformUnavailable = connection?.platform_availability !== undefined && !["ready", "not_applicable"].includes(connection.platform_availability);
-  const exactValidation = connection?.configuration?.coverage_mode === "selected-resource"
-    && connection.last_validation?.credential_state === "passed"
-    && connection.last_validation.results.length === 2
-    && connection.last_validation.results.every((result) => result.state === "passed")
-    && connection.actions?.collect === true;
-  const verified = (connection?.health_state === "healthy" || exactValidation) && !platformUnavailable;
-  const hasBoundary = Boolean(connection && (connection.credential_reference.type.startsWith("platform_shared_") || validationRunning || connection.last_validation || verified));
-  const collection = connection ? connectionCollectionStatus(connection) : null;
-  const state = (complete: boolean, current: boolean) => complete ? "complete" : current ? "current" : "pending";
+function journeySteps(grant: ConnectionProgressStepState, verify: ConnectionProgressStepState, collect: ConnectionProgressStepState) {
   return [
-    { label: "Grant access", state: connection?.platform_availability && ["disabled", "needs_scope_grant", "requires_shared_setup"].includes(connection.platform_availability) ? "attention" : state(hasBoundary || phase !== "grant", !hasBoundary && phase === "grant") },
-    { label: "Verify access", state: platformUnavailable || (connection?.last_validation && !verified && !validationRunning) ? "attention" : state(Boolean(verified), validationRunning || (hasBoundary && !verified) || (!connection && phase === "verify")) },
-    { label: "Collect evidence", state: collection?.attention ? "attention" : state(collection?.complete === true, collection?.running === true || (Boolean(verified) && !collection?.complete) || (!connection && phase === "collect")) },
+    { label: "Grant access", state: grant },
+    { label: "Verify access", state: verify },
+    { label: "Collect evidence", state: collect },
   ];
+}
+
+export function connectionJourney(connection?: Connection, phase: ConnectionJourneyPhase = "grant", busy: string | null = null) {
+  if (!connection) {
+    if (phase === "grant") return journeySteps("current", "pending", "pending");
+    if (phase === "verify") return journeySteps("complete", "current", "pending");
+    return journeySteps("complete", "complete", "current");
+  }
+  const platformUnavailable = connection.platform_availability !== undefined && !["ready", "not_applicable"].includes(connection.platform_availability);
+  // The API retains the previous result while a new operation is in flight.
+  const progress = getConnectionProgress(connection, busy);
+  if (progress && !platformUnavailable) {
+    const [grant, verify, collect] = progress.steps;
+    return journeySteps(grant.state, verify.state, collect.state);
+  }
+
+  const verified = accessVerified(connection) && !platformUnavailable;
+  const hasBoundary = connection.credential_reference.type.startsWith("platform_shared_") || connection.last_validation || verified;
+  const grantRequired = connection.platform_availability && ["disabled", "needs_scope_grant", "requires_shared_setup"].includes(connection.platform_availability);
+  const collection = connectionCollectionStatus(connection);
+  return journeySteps(
+    grantRequired ? "attention" : hasBoundary ? "complete" : "current",
+    verified ? "complete" : platformUnavailable || connection.last_validation ? "attention" : hasBoundary ? "current" : "pending",
+    collection.attention ? "attention" : collection.complete ? "complete" : collection.running || verified ? "current" : "pending",
+  );
 }

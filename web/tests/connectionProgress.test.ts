@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { getConnectionProgress } from "../src/connectionProgress.ts";
+import { connectionJourney } from "../src/connectionOnboarding.ts";
 import type { Connection } from "../src/types.ts";
 
 function connection(overrides: Partial<Connection> = {}): Connection {
@@ -35,6 +36,43 @@ function connection(overrides: Partial<Connection> = {}): Connection {
     ...overrides,
   };
 }
+
+function journey(row: Connection, busy: string | null = null) {
+  return connectionJourney(row, undefined, busy).map((step) => step.state);
+}
+
+test("journey follows active work instead of a previous validation or collection", () => {
+  for (const state of ["complete", "partial"] as const) {
+    const row = connection({
+      health_state: "healthy",
+      last_validation: { credential_state: "passed", results: [] } as Connection["last_validation"],
+      last_deployment_collection: { state } as Connection["last_deployment_collection"],
+    });
+    assert.deepEqual(journey(row, "validate:connection-1"), ["complete", "current", "pending"]);
+    assert.deepEqual(journey({ ...row, validation_state: "running" }), ["complete", "current", "pending"]);
+    assert.deepEqual(journey(row, "collect-gcp:connection-1"), ["complete", "complete", "current"]);
+    assert.deepEqual(journey(row, "launch:connection-1"), ["current", "pending", "pending"]);
+    assert.deepEqual(journey(row, "validate:another"), ["complete", "complete", state === "complete" ? "complete" : "attention"]);
+  }
+});
+
+test("an initial AWS job waits for IAM while a verified exact-resource collection retains its scoped success", () => {
+  const row = connection({ provider: "aws", declared_scopes: ["aws.code_to_cloud"], configuration: { coverage_mode: "selected-resource" } });
+  assert.deepEqual(journey(row, "launch:connection-1"), ["current", "pending", "pending"]);
+  assert.deepEqual(journey({ ...row, validation_state: "running" }), ["current", "pending", "pending"]);
+  const verified = {
+    ...row, health_state: "partial", deployment_collection_state: "running",
+    last_validation: { credential_state: "passed", results: [{ state: "passed" }, { state: "passed" }] },
+    actions: { collect: true },
+  } as Connection;
+  assert.equal(getConnectionProgress(verified, null)?.steps[1].state, "complete");
+  assert.deepEqual(journey(verified), ["complete", "complete", "current"]);
+  assert.deepEqual(journey({ ...verified, actions: undefined }), ["complete", "attention", "current"]);
+});
+
+test("wizard collection phase follows the completed grant and verification", () => {
+  assert.deepEqual(connectionJourney(undefined, "collect").map((step) => step.state), ["complete", "complete", "current"]);
+});
 
 test("shows validation immediately after setup completion is submitted", () => {
   const progress = getConnectionProgress(connection(), "complete:connection-1");
