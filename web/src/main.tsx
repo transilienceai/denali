@@ -19,6 +19,8 @@ import ProfilePage from "./ProfilePage";
 import WorkspaceChooser from "./WorkspaceChooser";
 import { posthogConfig } from "./posthog";
 import "./styles.css";
+import "./dataViews.css";
+import "./overview.css";
 import { initializeTheme } from "./theme";
 
 const publishableKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY?.trim();

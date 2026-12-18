@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "product": "denali",
+  "change": "no_external_change",
+  "reason": "Improve navigation, dashboard presentation, table layouts and detail drawers in the Denali browser UI using existing routes and evidence. No API, authorization or tenant behavior changes.",
+  "capabilities": [],
+  "contract_files": [],
+  "documentation_files": [],
+  "test_files": [],
+  "cli": {
+    "impact": "none",
+    "reason": "No commands, capabilities, scopes or machine-readable responses change."
+  },
+  "gateway": {
+    "impact": "none",
+    "reason": "The gateway and Denali receiver contracts are unchanged."
+  }
+}

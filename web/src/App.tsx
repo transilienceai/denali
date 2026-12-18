@@ -1,6 +1,7 @@
 import {
   Activity,
   AppWindow,
+  ArrowUpRight,
   Bot,
   Boxes,
   BrainCircuit,
@@ -25,15 +26,11 @@ import {
   Gauge,
   GitBranch,
   History,
-  LayoutDashboard,
   Link2,
   ListFilter,
-  Menu,
   MessageSquareText,
-  Moon,
   Mountain,
   Network,
-  PanelLeftClose,
   Package,
   PackageCheck,
   Plus,
@@ -43,7 +40,6 @@ import {
   ServerCog,
   ShieldCheck,
   Sparkles,
-  Sun,
   Trash2,
   UserCheck,
   UserRound,
@@ -52,7 +48,7 @@ import {
   Zap,
   type LucideIcon,
 } from "lucide-react";
-import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { api, ApiError, type ConnectionCatalog } from "./api";
 import { SharedAwsPilot } from "./SharedAwsPilot";
 import { SharedGcpPilot } from "./SharedGcpPilot";
@@ -86,7 +82,6 @@ import {
   type InventoryCategory,
 } from "./inventory";
 import {
-  AI_APPLICATION_DISCOVERY_LABEL,
   closeDrawerTransition,
   drawerTabTransition,
   inventoryQuery,
@@ -109,6 +104,8 @@ import {
 import { buildRuntimeInvestigationPacket } from "./runtimeInvestigation";
 import { applyTheme, currentTheme, nextTheme, type Theme } from "./theme";
 import type { DeploymentMode } from "./deploymentStatus";
+import { CollectionCoverage } from "./CollectionCoverage";
+import { WorkspaceShell } from "./WorkspaceShell";
 import { WorkspaceUpdateNotice } from "./WorkspaceUpdateNotice";
 import type {
   Asset,
@@ -218,6 +215,30 @@ const CONNECTION_PROVIDER_ICONS: Record<ConnectionProvider, string> = {
   github: "/provider-icons/github.svg",
   google_workspace: "/provider-icons/google-workspace.svg",
 };
+
+function connectionScopeLabel({ configuration, provider }: Connection) {
+  const repositories = configuration.repositories?.length ?? 0;
+  const subscriptions = configuration.subscriptions?.length ?? 0;
+  const projects = configuration.projects?.length ?? 0;
+  switch (provider) {
+    case "aws":
+      return configuration.account_id + " · " + ((configuration.coverage_mode ?? "automatic") === "automatic"
+        ? "all enabled regions" : (configuration.regions ?? []).join(", "));
+    case "azure":
+      return configuration.tenant_id + " · " + subscriptions + (subscriptions === 1 ? " selected subscription" : " selected subscriptions");
+    case "gcp":
+      return projects + (projects === 1 ? " selected project" : " selected projects");
+    case "entra":
+      return configuration.tenant_id + " · tenant-wide Graph read";
+    case "google_workspace":
+      return configuration.domain + " · domain-wide audit read";
+    case "azure_repos":
+    case "github": {
+      const account = provider === "azure_repos" ? configuration.organization : configuration.account_login;
+      return (account ?? "Not installed") + " · " + repositories + (repositories === 1 ? " exact repository" : " exact repositories");
+    }
+  }
+}
 
 function ConnectionProviderIcon({ provider }: { provider: ConnectionProvider }) {
   return <span
@@ -343,7 +364,6 @@ function App({ canWrite = true, accountControls, profilePage, deploymentMode = n
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [connectionMonitorError, setConnectionMonitorError] = useState<string | null>(null);
-  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [caseworkVersion, setCaseworkVersion] = useState(0);
   const [theme, setTheme] = useState<Theme>(currentTheme);
@@ -373,7 +393,6 @@ function App({ canWrite = true, accountControls, profilePage, deploymentMode = n
 
     const handlePopState = () => {
       setNavigation(navigationFromUrl(window.location.href));
-      setSidebarOpen(false);
     };
 
     window.addEventListener("popstate", handlePopState);
@@ -563,12 +582,10 @@ function App({ canWrite = true, accountControls, profilePage, deploymentMode = n
     if (next !== page || Object.keys(navigation.query).length > 0) {
       commitNavigation(next, {}, "push");
     }
-    setSidebarOpen(false);
   }
 
-  function openInventory(kind: unknown = "all") {
-    commitNavigation("inventory", inventoryQuery(kind), "push");
-    setSidebarOpen(false);
+  function openInventory(kind = "all", governance?: "unreviewed") {
+    commitNavigation("inventory", queryWith(inventoryQuery(kind), { governance }), "push");
   }
 
   function commitNavigation(
@@ -577,6 +594,7 @@ function App({ canWrite = true, accountControls, profilePage, deploymentMode = n
     mode: "push" | "replace",
     state: object = {},
   ) {
+    if (nextPage !== page) window.scrollTo(0, 0);
     const nextUrl = navigationUrl(nextPage, query);
     const nextState = { denali: true, page: nextPage, overlayDepth: 0, ...state };
     if (mode === "push") window.history.pushState(nextState, "", nextUrl);
@@ -649,21 +667,16 @@ function App({ canWrite = true, accountControls, profilePage, deploymentMode = n
     : runningOperations;
 
   return (
-    <div className="app-shell">
-      {/* Shared app switcher paused; restore with the index.html script and CSS rail width. */}
-      <Sidebar page={page} onNavigate={navigate} open={sidebarOpen} />
-      {sidebarOpen && <button className="sidebar-scrim" aria-label="Close menu" onClick={() => setSidebarOpen(false)} />}
-
-      <main className="main-shell">
-        <Topbar
-          page={page}
-          theme={theme}
-          onMenu={() => setSidebarOpen(true)}
-          onRefresh={() => { onRefreshAccess?.(); void loadAll(); }}
-          onToggleTheme={() => setTheme((value) => nextTheme(value))}
-          accountControls={accountControls}
-        />
-        <div className="workspace">
+    <>
+      <WorkspaceShell
+        page={page}
+        onNavigate={navigate}
+        theme={theme}
+        loading={loading}
+        onRefresh={() => { onRefreshAccess?.(); return loadAll(); }}
+        onToggleTheme={() => setTheme((value) => nextTheme(value))}
+        accountControls={accountControls}
+      >
           <WorkspaceUpdateNotice mode={deploymentMode} />
           {(visibleRunningOperations.length > 0 || connectionMonitorError) && <ConnectionBackgroundStatus
             operations={visibleRunningOperations}
@@ -678,6 +691,7 @@ function App({ canWrite = true, accountControls, profilePage, deploymentMode = n
             page === "connections" ? <ConnectorLoadingState label="Loading your connections…" detail="Preparing access status, setup options and saved evidence for this workspace." /> : <LoadingState />
           ) : page === "dashboard" ? (
             <Dashboard
+              canWrite={canWrite}
               summary={summary}
               assets={assets}
               coverage={coverage}
@@ -701,7 +715,7 @@ function App({ canWrite = true, accountControls, profilePage, deploymentMode = n
               onViewSources={() => navigate("sources")}
               onNavigate={navigate}
             />
-            ) : page === "connections" ? (
+          ) : page === "connections" ? (
             <ConnectionsPage connections={connections} selectedId={navigation.query.connection} showCreate={navigation.query.new === "1" || Boolean(navigation.query.onboarding)} navigation={filterNavigation} onSelect={selectConnection} onShowCreate={showConnectionCreate} onChanged={loadAll} onOperationAccepted={handleConnectionOperationAccepted} entraSetupReturn={entraSetupReturn} githubSetupReturn={githubSetupReturn} azureReposSetupReturn={azureReposSetupReturn} canWrite={canWrite} temporaryReadOnly={deploymentMode === "canary"} />
           ) : page === "inventory" ? (
             <Inventory
@@ -789,10 +803,9 @@ function App({ canWrite = true, accountControls, profilePage, deploymentMode = n
               onOpenInvestigation={(id) => openDrawer("investigation", id)}
             />
           ) : (
-            <Sources coverage={coverage} />
+            <Sources coverage={coverage} connections={connections} />
           )}
-        </div>
-      </main>
+      </WorkspaceShell>
 
       {selectedAssetId && (
         <ResourceDrawer
@@ -882,123 +895,7 @@ function App({ canWrite = true, accountControls, profilePage, deploymentMode = n
           }}
         />
       )}
-    </div>
-  );
-}
-
-function Sidebar({ page, onNavigate, open }: { page: Page; onNavigate: (page: Page) => void; open: boolean }) {
-  return (
-    <aside className={`sidebar ${open ? "sidebar--open" : ""}`}>
-      <div className="brand">
-        <span className="brand-mark"><Mountain size={24} strokeWidth={2.3} /></span>
-        <span><strong>Denali</strong><small>AI Security</small></span>
-      </div>
-
-      <nav className="nav-stack" aria-label="Primary navigation">
-        <NavButton active={page === "dashboard"} icon={LayoutDashboard} label="Overview" onClick={() => onNavigate("dashboard")} />
-        <NavButton active={page === "connections"} icon={CloudCog} label="Connections" onClick={() => onNavigate("connections")} />
-        <p className="nav-heading">DISCOVER</p>
-        <NavButton active={page === "inventory"} icon={Boxes} label="Inventory" onClick={() => onNavigate("inventory")} />
-        <NavButton active={page === "shadowAi"} icon={AppWindow} label={AI_APPLICATION_DISCOVERY_LABEL} onClick={() => onNavigate("shadowAi")} />
-        <NavButton active={page === "codeToCloud"} icon={CloudCog} label="Code to cloud" onClick={() => onNavigate("codeToCloud")} />
-        <p className="nav-heading">ASSESS</p>
-        <NavButton active={page === "findings"} icon={CircleAlert} label="Posture findings" onClick={() => onNavigate("findings")} />
-        <NavButton active={page === "vulnerabilities"} icon={Bug} label="Vulnerabilities" onClick={() => onNavigate("vulnerabilities")} />
-        <NavButton active={page === "issues"} icon={Network} label="Issues & paths" onClick={() => onNavigate("issues")} />
-        <p className="nav-heading">MONITOR</p>
-        <NavButton active={page === "runtime"} icon={Activity} label="Runtime activity" onClick={() => onNavigate("runtime")} />
-        <NavButton active={page === "detections"} icon={Gauge} label="Detections" onClick={() => onNavigate("detections")} />
-        <NavButton active={page === "investigations"} icon={ClipboardList} label="Investigations" onClick={() => onNavigate("investigations")} />
-        <p className="nav-heading">DATA</p>
-        <NavButton active={page === "sources"} icon={Waypoints} label="Sources & coverage" onClick={() => onNavigate("sources")} />
-        <p className="nav-heading">ACCOUNT</p>
-        <NavButton active={page === "profile"} icon={UserRound} label="Profile & organization" onClick={() => onNavigate("profile")} />
-      </nav>
-
-      <div className="sidebar-footer">
-        <div className="preview-chip"><Sparkles size={14} /> Community Edition</div>
-        <p>Evidence-led AI security</p>
-        <span className="open-source-label"><FileCode2 size={15} /> Apache 2.0 · Open source</span>
-      </div>
-    </aside>
-  );
-}
-
-function NavButton({
-  active = false,
-  icon: Icon,
-  label,
-  badge,
-  disabled = false,
-  onClick,
-}: {
-  active?: boolean;
-  icon: LucideIcon;
-  label: string;
-  badge?: string;
-  disabled?: boolean;
-  onClick?: () => void;
-}) {
-  return (
-    <button className={`nav-button ${active ? "is-active" : ""}`} disabled={disabled} onClick={onClick}>
-      <Icon size={18} />
-      <span>{label}</span>
-      {badge && <small>{badge}</small>}
-    </button>
-  );
-}
-
-function Topbar({
-  page,
-  theme,
-  onMenu,
-  onRefresh,
-  onToggleTheme,
-  accountControls,
-}: {
-  page: Page;
-  theme: Theme;
-  onMenu: () => void;
-  onRefresh: () => void;
-  onToggleTheme: () => void;
-  accountControls?: ReactNode;
-}) {
-  const titles: Record<Page, { eyebrow: string; title: string }> = {
-    dashboard: { eyebrow: "Command center", title: "Denali Brief" },
-    connections: { eyebrow: "Setup", title: "Connections" },
-    inventory: { eyebrow: "Discovery", title: "AI inventory" },
-    shadowAi: { eyebrow: "Discovery", title: AI_APPLICATION_DISCOVERY_LABEL },
-    findings: { eyebrow: "Posture", title: "AI configuration findings" },
-    vulnerabilities: { eyebrow: "Exposure", title: "AI vulnerabilities" },
-    issues: { eyebrow: "Correlation", title: "AI issues & paths" },
-    codeToCloud: { eyebrow: "Lineage", title: "Code to cloud" },
-    runtime: { eyebrow: "Runtime", title: "AI runtime activity" },
-    detections: { eyebrow: "Behavior", title: "Runtime detections" },
-    investigations: { eyebrow: "Response", title: "Investigation casework" },
-    sources: { eyebrow: "Data confidence", title: "Sources & coverage" },
-    profile: { eyebrow: "Workspace", title: "Profile & organization" },
-  };
-  const content = titles[page];
-  return (
-    <header className="topbar">
-      <button className="mobile-menu" onClick={onMenu} aria-label="Open menu"><Menu /></button>
-      <div><span>{content.eyebrow}</span><h1>{content.title}</h1></div>
-      <div className="topbar-actions">
-        <button
-          className="icon-button theme-toggle"
-          title={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
-          aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
-          aria-pressed={theme === "dark"}
-          onClick={onToggleTheme}
-        >
-          {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
-        </button>
-        <button className="icon-button" title="Refresh data" onClick={() => void onRefresh()}><RefreshCw size={17} /></button>
-        <div className="environment"><span /> Evidence current</div>
-        <div className="edition-badge">Community</div>
-        {accountControls && <div className="account-controls">{accountControls}</div>}
-      </div>
-    </header>
+    </>
   );
 }
 
@@ -1013,6 +910,7 @@ function ProfileUnavailable() {
 }
 
 function Dashboard({
+  canWrite,
   summary,
   assets,
   coverage,
@@ -1029,6 +927,7 @@ function Dashboard({
   onViewSources,
   onNavigate,
 }: {
+  canWrite: boolean;
   summary: Summary;
   assets: Asset[];
   coverage: Coverage[];
@@ -1041,7 +940,7 @@ function Dashboard({
   deployments: CodeToCloudDeployment[];
   onOpenAsset: (id: string) => void;
   onOpenIssue: (id: string) => void;
-  onViewInventory: (kind?: string) => void;
+  onViewInventory: (kind?: string, governance?: "unreviewed") => void;
   onViewSources: () => void;
   onNavigate: (page: Page) => void;
 }) {
@@ -1049,9 +948,6 @@ function Dashboard({
     (asset) => asset.kind === "ai_workload" && asset.governance_status === "unreviewed",
   ).length;
   const provenDeployments = deployments.length;
-  const complete = coverage.filter((item) => item.state === "complete").length;
-  const allComplete = coverage.length > 0 && complete === coverage.length;
-  const incompleteCoverage = coverage.length - complete;
   const aiResourceTotal = inventoryCategoryCount(summary.by_kind, "ai");
   const aiKinds = new Set(inventoryKinds(summary.by_kind, "ai"));
   const kinds = Object.entries(summary.by_kind)
@@ -1086,147 +982,131 @@ function Dashboard({
     ...coverage.map((item) => item.collected_at),
     ...issues.map((issue) => issue.last_seen_at),
     ...activities.map((activity) => activity.occurred_at),
-  ].filter(Boolean).sort();
+  ].filter(Boolean).sort((a, b) => Date.parse(a) - Date.parse(b));
   const freshest = timestamps.at(-1);
+
+  const noEvidence = !freshest && !summary.total && !findingSummary.total && !detectionSummary.total
+    && !vulnerabilitySummary.total && !activitySummary.total && !provenDeployments;
+  const sampleOnly = aiResourceTotal > assets.length;
+  const viewWorkloads = () => onViewInventory("ai_workload", "unreviewed");
+  const issueSignals = priorityIssue && priorityIssue.finding_count + priorityIssue.detection_count + priorityIssue.activity_count;
+  const workloadsLabel = sampleOnly ? "In loaded resources" : "Awaiting review";
+  const workloadCount = unreviewedWorkloads.toLocaleString();
+  const priorityRows = [
+    {
+      icon: priorityIssue ? Network : openDetections ? Gauge : Network,
+      title: priorityIssue?.title ?? (openDetections ? `${openDetections} open runtime detection${openDetections === 1 ? "" : "s"}` : "No open correlated issues"),
+      detail: priorityIssue
+        ? `Correlated issue · ${Math.round(priorityIssue.confidence * 100)}% confidence · ${issueSignals} linked signal${issueSignals === 1 ? "" : "s"}`
+        : openDetections ? detectionSeverityDetail || "Review runtime evidence" : "Inspect linked evidence and correlation coverage",
+      severity: priorityIssue?.severity,
+      onClick: () => priorityIssue ? onOpenIssue(priorityIssue.id) : onNavigate(openDetections ? "detections" : "issues"),
+    },
+    {
+      icon: CircleAlert,
+      title: openFindings ? `${openFindings.toLocaleString()} open configuration finding${openFindings === 1 ? "" : "s"}` : "No open configuration findings",
+      detail: openFindings ? findingSeverityDetail || "Inspect affected resources" : "Review posture checks and their status",
+      onClick: () => onNavigate("findings"),
+    },
+    {
+      icon: UserCheck,
+      title: `${workloadCount} AI workload${unreviewedWorkloads === 1 ? "" : "s"} awaiting review`,
+      detail: sampleOnly ? `Based on ${assets.length.toLocaleString()} loaded resources · View all unreviewed workloads` : "Review workload governance in inventory",
+      onClick: viewWorkloads,
+    },
+    {
+      icon: Bug,
+      title: vulnerabilityAssessed
+        ? `${vulnerabilitySummary.open_vulnerability_ids.toLocaleString()} distinct open vulnerabilit${vulnerabilitySummary.open_vulnerability_ids === 1 ? "y" : "ies"}`
+        : "Vulnerability exposure unassessed",
+      detail: vulnerabilityAssessed
+        ? `${criticalVulnerabilityOccurrences} critical occurrences · ${fixableVulnerabilityOccurrences} with a scanner-provided fix`
+        : "Import an SBOM and a vulnerability scan to assess exposure",
+      onClick: () => onNavigate("vulnerabilities"),
+    },
+  ];
 
   return (
     <div className="page-stack dashboard-page">
-      <section className="brief-intro">
+      <section className="overview-intro">
         <div>
-          <span className="eyebrow">EVIDENCE BRIEF</span>
-          <h2>Your AI estate, explained.</h2>
-          <p>A prioritized operating picture built only from retained inventory, posture, runtime, and correlation evidence.</p>
+          <h2>Security overview</h2>
+          <p><Clock3 size={16} aria-hidden /> {freshest ? <>Latest evidence <time dateTime={freshest}>{formatTime(freshest)}</time></> : noEvidence ? "No evidence collected yet" : "Evidence time unavailable"}</p>
         </div>
-      <div className="brief-freshness">
-        <Clock3 size={16} />
-        <span>Latest evidence</span>
-        <strong>{freshest ? formatTime(freshest) : "Not collected"}</strong>
-      </div>
+        <button className="primary-action" onClick={() => onNavigate("connections")}><CloudCog /> View connections</button>
       </section>
+
+      <section className="overview-metrics" aria-label="Workspace metrics">
+        <MetricCard icon={Boxes} label="AI resources" value={aiResourceTotal} detail={`${kinds.length} resource type${kinds.length === 1 ? "" : "s"}`} onClick={() => onViewInventory()} />
+        <MetricCard icon={UserCheck} label="Workload reviews" value={unreviewedWorkloads} detail={workloadsLabel} onClick={viewWorkloads} />
+        <MetricCard icon={GitBranch} label="Verified deployments" value={provenDeployments} detail="Source linked to cloud identity" onClick={() => onNavigate("codeToCloud")} />
+        <MetricCard icon={Activity} label="Runtime events" value={activityAssessed ? activitySummary.total : null} detail={activityAssessed ? `${activitySummary.last_24h.toLocaleString()} in the last 24 hours` : "No live coverage"} onClick={() => onNavigate("runtime")} />
+      </section>
+
+      <div className="overview-grid">
+        <section className="panel review-panel">
+          <div className="overview-heading"><h3>{noEvidence ? "Getting started" : "Review priorities"}</h3></div>
+          {noEvidence ? (
+            <ol className="overview-steps">
+              <li><strong>Connect an evidence source</strong>{canWrite
+                ? "Add a cloud account, directory or repository in Connections."
+                : "Ask a workspace admin to add a cloud account, directory or repository."}</li>
+              <li><strong>Verify access and collect evidence</strong>Check the connection status to see whether access and collection succeeded.</li>
+              <li><strong>Review your results</strong>Resources and review priorities will appear here as evidence arrives.</li>
+            </ol>
+          ) : priorityRows.map(({ icon: Icon, title, detail, severity, onClick }, index) => (
+            <button key={index} className="priority-row" onClick={onClick}>
+              <span className={`priority-icon${severity ? " severity-" + severity : ""}`}><Icon size={18} /></span>
+              <span className="priority-copy"><strong>{title}</strong><small>{detail}</small></span>
+              {severity && <span className={`severity-badge ${severity}`}>{titleCase(severity)}</span>}
+              <ChevronRight size={16} aria-hidden />
+            </button>
+          ))}
+        </section>
+        <CollectionCoverage coverage={coverage} onViewSources={onViewSources} onViewConnections={() => onNavigate("connections")} />
+      </div>
 
       {deployments.length > 0 && <VerifiedDeployments deployments={deployments} onOpen={() => onNavigate("codeToCloud")} />}
 
-      <section className="command-grid">
-        <section className="denali-brief">
-          <div className="brief-header">
-            <div><span className="brief-label"><Sparkles size={15} /> DENALI BRIEF</span><h3>What deserves attention now</h3></div>
-            <span className="deterministic-badge"><ShieldCheck size={14} /> Evidence-backed</span>
+      {(kinds.length > 0 || assets.length > 0) && <div className="overview-grid">
+        <section className="panel inventory-map-panel">
+          <div className="overview-heading">
+            <h3>Resource distribution</h3>
+            <button onClick={() => onViewInventory()}>Inventory <ArrowUpRight size={16} /></button>
           </div>
-          <div className="brief-priorities">
-            <button className="brief-priority" onClick={() => priorityIssue ? onOpenIssue(priorityIssue.id) : onNavigate(openDetections > 0 ? "detections" : "issues")}>
-              <span className="priority-number">01</span>
-              <span className="priority-copy">
-                <small>{priorityIssue ? `${priorityIssue.severity.toUpperCase()} CORRELATED ISSUE` : openDetections > 0 ? "RUNTIME DETECTION" : "CORRELATION"}</small>
-                <strong>{priorityIssue?.title ?? (openDetections > 0 ? `${openDetections} open runtime detection${openDetections === 1 ? "" : "s"}` : "No open correlated issue is currently retained")}</strong>
-                <span>{priorityIssue ? `${Math.round(priorityIssue.confidence * 100)}% confidence · ${priorityIssue.finding_count + priorityIssue.detection_count + priorityIssue.activity_count} linked signals` : openDetections > 0 ? `${detectionSeverityDetail || "Evidence-linked behavior"} · review before correlation` : "No issue has crossed a configured correlation threshold."}</span>
-              </span>
-              <ChevronRight size={19} />
-            </button>
-            <button className="brief-priority" onClick={() => onNavigate("findings")}>
-              <span className="priority-number">02</span>
-              <span className="priority-copy">
-                <small>CONFIGURATION POSTURE</small>
-                <strong>{openFindings === 0 ? "No open configuration findings" : `${openFindings} open configuration finding${openFindings === 1 ? "" : "s"}`}</strong>
-                <span>{openFindings > 0 ? `${findingSeverityDetail || "Evidence-backed findings"} · inspect affected resources` : "No retained finding currently requires review."}</span>
-              </span>
-              <ChevronRight size={19} />
-            </button>
-            <button className="brief-priority" onClick={() => onViewInventory("ai_workload")}>
-              <span className="priority-number">03</span>
-              <span className="priority-copy">
-                <small>AI WORKLOAD GOVERNANCE</small>
-                <strong>{unreviewedWorkloads === 0 ? "No observed AI workloads await review" : `${unreviewedWorkloads} observed AI workload${unreviewedWorkloads === 1 ? "" : "s"} await review`}</strong>
-                <span>Observed in cloud control planes · governance decisions remain with your team</span>
-              </span>
-              <ChevronRight size={19} />
-            </button>
-            <button className="brief-priority" onClick={() => onNavigate("vulnerabilities")}>
-              <span className="priority-number">04</span>
-              <span className="priority-copy">
-                <small>AI STACK EXPOSURE</small>
-                <strong>{vulnerabilityAssessed ? `${vulnerabilitySummary.open_vulnerability_ids} distinct open vulnerabilities` : "Vulnerability exposure has not been assessed"}</strong>
-                <span>{vulnerabilityAssessed ? `${criticalVulnerabilityOccurrences} critical occurrences · ${fixableVulnerabilityOccurrences} with a scanner-provided fix` : "Import a bounded SBOM and vulnerability scan before interpreting exposure."}</span>
-              </span>
-              <ChevronRight size={19} />
-            </button>
-          </div>
+          {kinds.length === 0 && <div className="overview-empty"><Boxes /><strong>No AI resources yet</strong><span>Collected AI resources will appear here by type.</span></div>}
+          {kinds.map(([kind, count]) => {
+            const { icon: Icon, plural } = meta(kind);
+            return (
+              <button key={kind} className="composition-row" onClick={() => onViewInventory(kind)}>
+                <Icon size={16} /><span>{plural}</span>
+                <span className="composition-bar" aria-hidden><i style={{ width: `${count / aiResourceTotal * 100}%` }} /></span>
+                <strong>{count.toLocaleString()}</strong>
+              </button>
+            );
+          })}
         </section>
-
-        <aside className="panel evidence-rail">
-          <div className="evidence-rail-header">
-            <span className="eyebrow">EVIDENCE BOUNDARY</span>
-            <h3>What the data can support</h3>
-            <p>Verified observations stay separate from decisions Denali cannot make for you.</p>
-          </div>
-          <div className={`evidence-health ${allComplete ? "complete" : "attention"}`}>
-            {allComplete ? <CircleCheck size={19} /> : <CircleAlert size={19} />}
-            <span><strong>{complete}/{coverage.length} collection planes complete</strong><small>{allComplete ? "Declared coverage is current" : "Some declared coverage is incomplete"}</small></span>
-          </div>
-          <div className="evidence-boundary-list">
-            <button className="evidence-boundary-item proven" onClick={() => onNavigate("codeToCloud")}>
-              <span>PROVEN</span>
-              <strong>{provenDeployments} proven deployment link{provenDeployments === 1 ? "" : "s"}</strong>
-              <small>Exact source declaration + independently observed cloud identity</small>
-              <ChevronRight size={16} />
-            </button>
-            <button className="evidence-boundary-item undecided" onClick={() => onViewInventory("ai_workload")}>
-              <span>NEEDS DECISION</span>
-              <strong>{unreviewedWorkloads} AI workload review{unreviewedWorkloads === 1 ? "" : "s"}</strong>
-              <small>{incompleteCoverage === 0 ? "No declared collection gap" : `${incompleteCoverage} incomplete collection plane${incompleteCoverage === 1 ? "" : "s"}`}</small>
-              <ChevronRight size={16} />
-            </button>
-          </div>
-          <div className="evidence-rail-actions">
-            <button onClick={onViewSources}>Inspect evidence sources <ChevronRight size={15} /></button>
-            <button onClick={() => onViewInventory("ai_workload")}>Review workload governance <ChevronRight size={15} /></button>
-          </div>
-        </aside>
-      </section>
-
-      <section className="metric-grid">
-        <MetricCard icon={Boxes} color="coral" label="AI resources" value={aiResourceTotal} detail={`${kinds.length} normalized AI resource types`} onClick={() => onViewInventory()} />
-        <MetricCard icon={CircleHelp} color="amber" label="AI workloads to review" value={unreviewedWorkloads} detail="Governance state not yet decided" onClick={() => onViewInventory("ai_workload")} />
-        <MetricCard icon={ShieldCheck} color="green" label="Proven deployments" value={provenDeployments} detail="Exact source + cloud identity" onClick={() => onNavigate("codeToCloud")} />
-        <MetricCard icon={Activity} color="blue" label="Runtime observations" value={activityAssessed ? activitySummary.total : "N/A"} detail={activityAssessed ? `${activitySummary.last_24h} observed in the last 24 hours` : "No non-fixture activity coverage"} onClick={() => onNavigate("runtime")} />
-      </section>
-
-      <section className="dashboard-grid">
-        <div className="panel inventory-map-panel">
-          <PanelHeader eyebrow="VISIBILITY" title="Your AI system" action="Explore inventory" onAction={() => onViewInventory()} />
-          <div className="composition-list">
-            {kinds.map(([kind, count]) => {
-              const itemMeta = meta(kind);
-              const Icon = itemMeta.icon;
-              return (
-                <button key={kind} className="composition-row" onClick={() => onViewInventory(kind)}>
-                  <span className={`asset-icon ${itemMeta.color}`}><Icon size={18} /></span>
-                  <span className="composition-name"><strong>{itemMeta.plural}</strong><small>{count === 1 ? "1 discovered resource" : `${count} discovered resources`}</small></span>
-                  <span className="composition-bar"><i style={{ width: `${Math.max(10, (count / Math.max(aiResourceTotal, 1)) * 100)}%` }} /></span>
-                  <b>{count}</b><ChevronRight size={16} />
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="right-stack">
-          <div className="panel coverage-panel">
-            <PanelHeader eyebrow="CONFIDENCE" title="Collection health" action="View sources" onAction={onViewSources} />
-            <div className={`coverage-callout ${allComplete ? "complete" : "attention"}`}>
-              {allComplete ? <CircleCheck /> : <CircleAlert />}
-              <div><strong>{allComplete ? "Coverage is complete" : "Coverage needs attention"}</strong><span>{complete} of {coverage.length} declared collection planes completed</span></div>
-            </div>
-            {coverage.slice(0, 3).map((item) => <CoverageRow key={`${item.connector_id}-${item.plane}`} item={item} />)}
-          </div>
-
-          <div className="panel recent-panel">
-            <PanelHeader eyebrow="RECENTLY SEEN" title="Inventory highlights" />
-            {assets.slice(0, 4).map((asset) => <AssetMiniRow key={asset.id} asset={asset} onClick={() => onOpenAsset(asset.id)} />)}
-          </div>
-        </div>
-      </section>
-      <p className="fixture-note"><CircleHelp size={15} /> Counts describe retained evidence and declared collection planes. Absence of evidence is never presented as evidence of absence.</p>
+        <section className="panel recent-panel">
+          <div className="overview-heading"><h3>Inventory highlights</h3></div>
+          {assets.length === 0 && <div className="overview-empty"><Database /><strong>No inventory to show</strong><span>Check the collection status of your connected sources.</span></div>}
+          {assets.slice(0, 5).map((asset) => <AssetMiniRow key={asset.id} asset={asset} onClick={() => onOpenAsset(asset.id)} />)}
+        </section>
+      </div>}
+      <p className="fixture-note"><CircleHelp size={16} /> Counts reflect available evidence. Gaps in collection can leave risks unobserved.</p>
     </div>
+  );
+}
+
+function MetricCard({ icon: Icon, label, value, detail, onClick }: {
+  icon: LucideIcon; label: string; value: number | null; detail: string; onClick: () => void;
+}) {
+  return (
+    <button className="panel overview-metric" type="button" onClick={onClick}>
+      <span><Icon size={18} aria-hidden />{label}</span>
+      <strong>{value === null ? "N/A" : value.toLocaleString()}</strong>
+      <small>{detail}</small>
+      <ArrowUpRight className="metric-arrow" size={16} aria-hidden />
+    </button>
   );
 }
 
@@ -1235,7 +1115,8 @@ function deploymentProvider(deployment: CodeToCloudDeployment) {
   const naturalKey = deployment.workload_natural_key.toLowerCase();
   if (explicitProvider.includes("azure") || naturalKey.includes("/subscriptions/") || naturalKey.includes("microsoft.")) return "Azure";
   if (explicitProvider.includes("aws") || naturalKey.startsWith("arn:aws:")) return "AWS";
-  return "GCP";
+  if (explicitProvider.includes("gcp") || explicitProvider.includes("google") || naturalKey.startsWith("projects/") || naturalKey.includes("googleapis.com/")) return "GCP";
+  return "Unknown";
 }
 
 function VerifiedDeployments({
@@ -1246,24 +1127,23 @@ function VerifiedDeployments({
   onOpen: () => void;
 }) {
   const providerCount = new Set(
-    deployments.map(deploymentProvider),
+    deployments.map(deploymentProvider).filter((provider) => provider !== "Unknown"),
   ).size;
   const ordered = [...deployments].sort((left, right) => {
     const providerOrder = deploymentProvider(left).localeCompare(deploymentProvider(right));
     return providerOrder || left.workload_natural_key.localeCompare(right.workload_natural_key);
   });
   return (
-    <section className="golden-path-panel">
+    <section className="panel golden-path-panel">
       <div className="golden-path-head">
         <div>
-          <span className="eyebrow"><Sparkles size={15} /> VERIFIED DEPLOYMENTS</span>
-          <h3>{deployments.length} application{deployments.length === 1 ? "" : "s"} connected from source to runtime.</h3>
-          <p>Trace each application from an immutable source revision to the exact workload independently observed in its cloud account.</p>
+          <h3>Verified deployments</h3>
+          <p>{deployments.length} verified source-to-runtime link{deployments.length === 1 ? "" : "s"}{providerCount > 0 && <> across {providerCount} known cloud provider{providerCount === 1 ? "" : "s"}</>}</p>
         </div>
-        <button onClick={onOpen}>Explore deployment evidence <ChevronRight size={16} /></button>
+        <button onClick={onOpen}>Code to cloud <ArrowUpRight size={16} /></button>
       </div>
       <div className="golden-path-apps">
-        {ordered.map((deployment, index) => {
+        {ordered.map((deployment) => {
           const provider = deploymentProvider(deployment);
           const repositorySlug = deployment.repository_natural_key.split("/").at(-1) ?? deployment.repository_name;
           const rawWorkloadName = deployment.workload_natural_key.split(/[/:]/).at(-1) ?? deployment.workload_name;
@@ -1277,7 +1157,8 @@ function VerifiedDeployments({
               : deployment.workload_natural_key.match(/\/locations\/([^/]+)/)?.[1];
           return (
             <button className="golden-path-app" key={deployment.id} onClick={onOpen}>
-              <span className={`golden-path-number ${provider.toLowerCase()}`}>{String(index + 1).padStart(2, "0")}</span>
+              {provider === "Unknown" ? <CloudCog aria-label="Unknown cloud provider" />
+                : <ConnectionProviderIcon provider={provider === "AWS" ? "aws" : provider === "Azure" ? "azure" : "gcp"} />}
               <span className="golden-path-copy">
                 <small>{provider} · {location ?? "cloud runtime"}</small>
                 <strong>{applicationName}</strong>
@@ -1285,7 +1166,7 @@ function VerifiedDeployments({
               </span>
               <span className="golden-path-link"><GitBranch size={15} /><i /><ShieldCheck size={15} /></span>
               <span className="golden-path-runtime">
-                <small>PROVEN RUNTIME</small>
+                <small>Observed workload</small>
                 <strong>{deployment.workload_name}</strong>
                 <em>{deployment.code_findings.length} source finding{deployment.code_findings.length === 1 ? "" : "s"} · {deployment.identity ? "identity observed" : "identity unavailable"}</em>
               </span>
@@ -1294,23 +1175,8 @@ function VerifiedDeployments({
           );
         })}
       </div>
-      <div className="golden-path-proof"><ShieldCheck size={18} /><span><strong>{deployments.length} verified source-to-runtime link{deployments.length === 1 ? "" : "s"}</strong> across {providerCount} cloud provider{providerCount === 1 ? "" : "s"}, retained from immutable source revisions and independent control-plane observations.</span></div>
     </section>
   );
-}
-
-function MetricCard({ icon: Icon, color, label, value, detail, onClick }: { icon: LucideIcon; color: string; label: string; value: string | number; detail: string; onClick?: () => void }) {
-  return (
-    <button className="metric-card" type="button" onClick={onClick} aria-label={`${label}: ${value}. ${detail}`}>
-      <span className={`metric-icon ${color}`}><Icon /></span>
-      <div><span>{label}</span><strong>{value}</strong><small>{detail}</small></div>
-      <ChevronRight className="metric-chevron" size={18} aria-hidden="true" />
-    </button>
-  );
-}
-
-function PanelHeader({ eyebrow, title, action, onAction }: { eyebrow: string; title: string; action?: string; onAction?: () => void }) {
-  return <div className="panel-header"><div><span>{eyebrow}</span><h3>{title}</h3></div>{action && <button onClick={onAction}>{action}<ChevronRight size={15} /></button>}</div>;
 }
 
 function CoverageRow({ item }: { item: Coverage }) {
@@ -1320,7 +1186,7 @@ function CoverageRow({ item }: { item: Coverage }) {
 
 function AssetMiniRow({ asset, onClick }: { asset: Asset; onClick: () => void }) {
   const itemMeta = meta(asset.kind); const Icon = itemMeta.icon;
-  return <button className="asset-mini-row" onClick={onClick}><span className={`asset-icon ${itemMeta.color}`}><Icon size={17} /></span><span><strong>{asset.display_name ?? shortKey(asset.natural_key)}</strong><small>{itemMeta.label} · {asset.assertion_type?.replaceAll("_", " ")}</small></span><ChevronRight size={16} /></button>;
+  return <button className="asset-mini-row" onClick={onClick}><span className={`asset-icon ${itemMeta.color}`}><Icon size={17} /></span><span><strong>{asset.display_name ?? shortKey(asset.natural_key)}</strong><small>{itemMeta.label}{asset.assertion_type && ` · ${asset.assertion_type.replaceAll("_", " ")}`}</small></span><ChevronRight size={16} /></button>;
 }
 
 const INVENTORY_PAGE_SIZE = 50;
@@ -1328,7 +1194,6 @@ const INVENTORY_PAGE_SIZE = 50;
 const INVENTORY_CATEGORY_COPY: Record<InventoryCategory, {
   label: string;
   countLabel: string;
-  eyebrow: string;
   title: string;
   description: string;
   icon: LucideIcon;
@@ -1336,25 +1201,22 @@ const INVENTORY_CATEGORY_COPY: Record<InventoryCategory, {
   ai: {
     label: "AI resources",
     countLabel: "AI resources",
-    eyebrow: "CANONICAL AI INVENTORY",
-    title: "Every AI resource, one trustworthy record.",
-    description: "Applications, agents, models, tools, datastores, frameworks, workloads, and endpoints—normalized without dependency noise.",
+    title: "AI inventory",
+    description: "Explore AI resources, verify their sources and review governance decisions.",
     icon: BrainCircuit,
   },
   supporting: {
     label: "Supporting resources",
     countLabel: "supporting resources",
-    eyebrow: "SUPPORTING CONTEXT",
-    title: "The infrastructure around your AI estate.",
+    title: "Supporting resources",
     description: "Repositories, cloud resources, and identities retained as evidence and deployment context.",
     icon: CloudCog,
   },
   components: {
     label: "Software composition",
     countLabel: "software components",
-    eyebrow: "SOFTWARE COMPOSITION",
-    title: "Dependencies, connected to the workloads that contain them.",
-    description: "SBOM-derived packages remain available for vulnerability analysis without overwhelming AI inventory.",
+    title: "Software components",
+    description: "Inspect packages from software bills of materials and the workloads that use them.",
     icon: Package,
   },
 };
@@ -1426,7 +1288,7 @@ function Inventory({
 
   return (
     <div className="page-stack">
-      <section className="page-intro"><div><span className="eyebrow">{copy.eyebrow}</span><h2>{copy.title}</h2><p>{copy.description}</p></div><div className="result-count"><strong>{pageLoading && !search && kind === "all" && governance === "all" ? categoryTotal : result.total}</strong><span>{copy.countLabel}</span></div></section>
+      <section className="page-intro"><div><h2>{copy.title}</h2><p>{copy.description}</p></div><div className="result-count"><strong>{pageLoading && !search && kind === "all" && governance === "all" ? categoryTotal : result.total}</strong><span>{copy.countLabel}</span></div></section>
       <nav className="inventory-categories" aria-label="Inventory categories">
         {categoryTabs.map((item) => {
           const itemCopy = INVENTORY_CATEGORY_COPY[item];
@@ -1434,6 +1296,7 @@ function Inventory({
           return <button
             type="button"
             key={item}
+            aria-pressed={item === category}
             className={item === category ? "is-active" : ""}
             onClick={() => navigation.update({
               category: item === "ai" ? null : item,
@@ -1544,7 +1407,7 @@ function Findings({
   );
 
   return <div className="page-stack findings-page">
-    <section className="page-intro"><div><span className="eyebrow">ATOMIC, EVIDENCE-BEARING FACTS</span><h2>AI configuration findings</h2><p>Provider-neutral posture findings from Prowler, OCSF producers, and Denali-native checks—kept separate from inventory claims.</p></div><div className="result-count"><strong>{summary.by_state.open ?? 0}</strong><span>open findings</span></div></section>
+    <section className="page-intro"><div><h2>AI configuration findings</h2><p>Review findings from Denali, Prowler and other OCSF sources by severity and affected resource.</p></div><div className="result-count"><strong>{summary.by_state.open ?? 0}</strong><span>open findings</span></div></section>
     <section className="finding-metric-grid">
       {SEVERITY_ORDER.slice(0, 4).map((item) => <FindingMetric key={item} severity={item} count={summary.open_by_severity[item] ?? 0} />)}
     </section>
@@ -1580,6 +1443,32 @@ function FindingTableRow({ finding, onClick }: { finding: Finding; onClick: () =
   </button>;
 }
 
+function DetailDrawer({ className, label, onClose, children }: {
+  className: string;
+  label: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    // Let the browser restore focus to the opener before React removes the dialog.
+    return () => dialog.close();
+  }, []);
+
+  return (
+    <dialog ref={ref} className="drawer-layer" aria-label={label}
+      onCancel={(event) => { event.preventDefault(); onClose(); }}>
+      <div className="drawer-scrim" aria-hidden onClick={onClose} />
+      <div className={className}>
+        <button className="drawer-close" aria-label="Close details" onClick={onClose}><X /></button>
+        {children}
+      </div>
+    </dialog>
+  );
+}
+
 function FindingDrawer({ findingId, tab, onTab, onClose }: { findingId: string; tab: FindingDetailTab; onTab: (tab: string) => void; onClose: () => void }) {
   const [detail, setDetail] = useState<FindingDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1589,16 +1478,16 @@ function FindingDrawer({ findingId, tab, onTab, onClose }: { findingId: string; 
     api.finding(findingId).then(setDetail).catch((cause) => setError(cause instanceof Error ? cause.message : "Unable to load finding"));
   }, [findingId]);
 
-  return <div className="drawer-layer"><button className="drawer-scrim" onClick={onClose} aria-label="Close finding detail" /><aside className="resource-drawer finding-drawer" aria-label="Finding detail">
+  return <DetailDrawer className="resource-drawer finding-drawer" label="Finding detail" onClose={onClose}>
     {!detail && !error ? <LoadingState compact /> : error ? <ErrorState message={error} subject="finding" /> : detail && <>
-      <div className="drawer-header finding-drawer-header"><button className="drawer-close" onClick={onClose}><X /></button><span className={`finding-icon large severity-${detail.severity}`}><CircleAlert /></span><div><span>{detail.class_name}</span><h2>{detail.title}</h2><p>{detail.rule_uid} · {detail.connector_id}</p></div><span className={`severity-badge ${detail.severity}`}>{titleCase(detail.severity)}</span></div>
+      <div className="drawer-header finding-drawer-header"><span className={`finding-icon large severity-${detail.severity}`}><CircleAlert /></span><div><span>{detail.class_name}</span><h2>{detail.title}</h2><p>{detail.rule_uid} · {detail.connector_id}</p></div><span className={`severity-badge ${detail.severity}`}>{titleCase(detail.severity)}</span></div>
       <div className="finding-summary-strip"><span className={`finding-state ${detail.state}`}>{titleCase(detail.state)}</span><span><strong>{detail.resources.length}</strong> affected {detail.resources.length === 1 ? "resource" : "resources"}</span><span><strong>{Object.keys(detail.compliance).length}</strong> frameworks</span><span>Last seen <strong>{formatTime(detail.last_seen_at)}</strong></span></div>
       <div className="drawer-tabs">{(["overview", "evidence", "history"] as const).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => onTab(item)}>{titleCase(item)}{item === "history" && <small>{detail.observations.length}</small>}</button>)}</div>
       <div className="drawer-content">
         {tab === "overview" ? <FindingOverview detail={detail} /> : tab === "evidence" ? <FindingEvidence detail={detail} /> : <FindingHistory detail={detail} />}
       </div>
     </>}
-  </aside></div>;
+  </DetailDrawer>;
 }
 
 function FindingOverview({ detail }: { detail: FindingDetail }) {
@@ -1679,7 +1568,7 @@ function Vulnerabilities({
   const workloads = assets.filter((asset) => asset.kind === "ai_workload");
 
   return <div className="page-stack vulnerabilities-page">
-    <section className="page-intro"><div><span className="eyebrow">SBOM-FIRST EXPOSURE</span><h2>Vulnerabilities in the AI stack</h2><p>Scanner-neutral vulnerabilities mapped to exact component occurrences and the AI workloads that contain them.</p></div><div className="result-count"><strong>{assessed ? summary.open_vulnerability_ids : "N/A"}</strong><span>{assessed ? "distinct open vulnerabilities" : "vulnerability coverage"}</span><small>{assessed ? `${summary.by_state.open ?? 0} affected component occurrences` : "No non-fixture scan imported"}</small></div></section>
+    <section className="page-intro"><div><h2>AI vulnerabilities</h2><p>Trace vulnerabilities to the affected software components and AI workloads.</p></div><div className="result-count"><strong>{assessed ? summary.open_vulnerability_ids : "N/A"}</strong><span>{assessed ? "distinct open vulnerabilities" : "vulnerability coverage"}</span><small>{assessed ? `${summary.by_state.open ?? 0} affected component occurrences` : "No non-fixture scan imported"}</small></div></section>
     <section className="vulnerability-metric-grid">
       <VulnerabilityMetric icon={CircleAlert} tone="critical" label="Critical" value={metricValue(summary.open_by_severity.critical ?? 0)} detail={metricDetail} />
       <VulnerabilityMetric icon={CircleAlert} tone="high" label="High" value={metricValue(summary.open_by_severity.high ?? 0)} detail={metricDetail} />
@@ -1843,14 +1732,14 @@ function VulnerabilityDrawer({ vulnerabilityId, tab, onTab, onClose, onOpenAsset
   }, [vulnerabilityId]);
 
   const winner = detail?.observations[0];
-  return <div className="drawer-layer"><button className="drawer-scrim" onClick={onClose} aria-label="Close vulnerability detail" /><aside className="resource-drawer vulnerability-drawer" aria-label="Vulnerability detail">
+  return <DetailDrawer className="resource-drawer vulnerability-drawer" label="Vulnerability detail" onClose={onClose}>
     {!detail && !error ? <LoadingState compact /> : error ? <ErrorState message={error} subject="vulnerability" /> : detail && winner && <>
-      <div className="drawer-header vulnerability-drawer-header"><button className="drawer-close" onClick={onClose}><X /></button><span className={`finding-icon large severity-${winner.severity}`}><Bug /></span><div><span>SOFTWARE VULNERABILITY</span><h2>{detail.vulnerability_id}</h2><p>{detail.component.display_name ?? detail.component.natural_key}</p></div><span className={`severity-badge ${winner.severity}`}>{titleCase(winner.severity)}</span></div>
+      <div className="drawer-header vulnerability-drawer-header"><span className={`finding-icon large severity-${winner.severity}`}><Bug /></span><div><span>SOFTWARE VULNERABILITY</span><h2>{detail.vulnerability_id}</h2><p>{detail.component.display_name ?? detail.component.natural_key}</p></div><span className={`severity-badge ${winner.severity}`}>{titleCase(winner.severity)}</span></div>
       <div className="finding-summary-strip"><span className={`finding-state ${detail.state}`}>{titleCase(detail.state)}</span><span>CVSS <strong>{winner.cvss_score?.toFixed(1) ?? "Unknown"}</strong></span><span><strong>{detail.observations.filter((item) => !item.withdrawn_at).length}</strong> active sources</span><span>Last seen <strong>{formatTime(detail.last_seen_at)}</strong></span></div>
       <div className="drawer-tabs">{(["overview", "evidence", "sources"] as const).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => onTab(item)}>{titleCase(item)}{item === "sources" && <small>{detail.observations.length}</small>}</button>)}</div>
       <div className="drawer-content">{tab === "overview" ? <VulnerabilityOverview detail={detail} winner={winner} onOpenAsset={onOpenAsset} /> : tab === "evidence" ? <VulnerabilityEvidence detail={detail} winner={winner} /> : <VulnerabilitySources detail={detail} />}</div>
     </>}
-  </aside></div>;
+  </DetailDrawer>;
 }
 
 function VulnerabilityOverview({ detail, winner, onOpenAsset }: { detail: VulnerabilityDetail; winner: VulnerabilityDetail["observations"][number]; onOpenAsset: (id: string) => void }) {
@@ -1935,7 +1824,7 @@ function Issues({
       : "No issue currently meets the evidence threshold; incomplete rule inputs are identified above.";
 
   return <div className="page-stack issues-page">
-    <section className="page-intro"><div><span className="eyebrow">CONFIRMED CONSEQUENCES</span><h2>Prioritize what can actually happen.</h2><p>Denali combines independently observed inventory, findings, relationships, detections, and activity only when exact identifiers and explicit evidence support the conclusion.</p></div><div className="result-count"><strong>{evaluated ? summary.by_state.open ?? 0 : "N/A"}</strong><span>{evaluated ? "open issues" : "issue evaluation"}</span></div></section>
+    <section className="page-intro"><div><h2>Correlated issues and paths</h2><p>Inspect the evidence linking resources, findings, detections and activity to each issue.</p></div><div className="result-count"><strong>{evaluated ? summary.by_state.open ?? 0 : "N/A"}</strong><span>{evaluated ? "open issues" : "issue evaluation"}</span></div></section>
     <section className="issue-metric-grid">
       <FindingMetric severity="critical" count={evaluated ? summary.open_by_severity.critical ?? 0 : "N/A"} />
       <FindingMetric severity="high" count={evaluated ? summary.open_by_severity.high ?? 0 : "N/A"} />
@@ -1989,13 +1878,13 @@ function IssueDrawer({ issueId, tab, onTab, onClose }: { issueId: string; tab: I
     if (detail && tab === "path" && detail.path_edges.length === 0) onTab("overview");
   }, [detail, onTab, tab]);
 
-  return <div className="drawer-layer"><button className="drawer-scrim" onClick={onClose} aria-label="Close issue detail" /><aside className="resource-drawer issue-drawer" aria-label="Issue detail">
+  return <DetailDrawer className="resource-drawer issue-drawer" label="Issue detail" onClose={onClose}>
     {!detail && !error ? <LoadingState compact /> : error ? <ErrorState message={error} subject="issue" /> : detail && (() => {
       const temporal = isTemporalIssue(detail);
       const tabs: IssueDetailTab[] = detail.path_edges.length > 0 ? ["overview", "path", "evidence"] : ["overview", "evidence"];
       const evidenceCount = detail.findings.length + detail.path_edges.length + detail.detections.length + detail.activities.length;
       return <>
-      <div className="drawer-header issue-drawer-header"><button className="drawer-close" onClick={onClose}><X /></button><span className={`finding-icon large severity-${detail.severity}`}>{temporal ? <Gauge /> : <Network />}</span><div><span>{temporal ? "CROSS-SIGNAL SECURITY ISSUE" : "CONFIRMED SECURITY ISSUE"}</span><h2>{detail.title}</h2><p>{detail.rule_uid}</p></div><span className={`severity-badge ${detail.severity}`}>{titleCase(detail.severity)}</span></div>
+      <div className="drawer-header issue-drawer-header"><span className={`finding-icon large severity-${detail.severity}`}>{temporal ? <Gauge /> : <Network />}</span><div><span>{temporal ? "CROSS-SIGNAL SECURITY ISSUE" : "CONFIRMED SECURITY ISSUE"}</span><h2>{detail.title}</h2><p>{detail.rule_uid}</p></div><span className={`severity-badge ${detail.severity}`}>{titleCase(detail.severity)}</span></div>
       <div className="finding-summary-strip"><span className={`issue-state ${detail.state}`}>{titleCase(detail.state)}</span><span><strong>{Math.round(detail.confidence * 100)}%</strong> evidence confidence</span>{temporal ? <><span><strong>{detail.detections.length}</strong> detection</span><span><strong>{detail.activities.length}</strong> later activities</span></> : <><span><strong>{detail.findings.length}</strong> findings</span><span><strong>{detail.path_edges.length}</strong> confirmed edges</span></>}</div>
       <div className="drawer-tabs">{tabs.map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => onTab(item)}>{titleCase(item)}{item === "path" && <small>{detail.path_nodes.length}</small>}{item === "evidence" && <small>{evidenceCount}</small>}</button>)}</div>
       <div className="drawer-content">
@@ -2003,7 +1892,7 @@ function IssueDrawer({ issueId, tab, onTab, onClose }: { issueId: string; tab: I
       </div>
     </>;
     })()}
-  </aside></div>;
+  </DetailDrawer>;
 }
 
 function IssueOverview({ detail }: { detail: IssueDetail }) {
@@ -2094,7 +1983,7 @@ function CodeToCloud({
 
   return <div className="page-stack code-to-cloud-page">
     <section className="page-intro">
-      <div><span className="eyebrow">EVIDENCE-LED LINEAGE</span><h2>Trace AI from source to runtime.</h2><p>Denali joins source-controlled deployment declarations to independently observed cloud workloads using exact, reviewable identifiers.</p></div>
+      <div><h2>Deployment lineage</h2><p>Trace exact matches between source declarations and independently observed cloud workloads.</p></div>
       <div className="result-count"><strong>{deployments.length}</strong><span>proven deployments</span></div>
     </section>
 
@@ -2409,14 +2298,14 @@ function ShadowAiPage({
 
   if (!hasEntraBoundary && !hasWorkspaceBoundary) {
     return <div className="page-stack shadow-ai-page">
-      <section className="page-intro"><div><span className="eyebrow">ENTERPRISE AI APPLICATIONS</span><h2>AI application discovery is not configured for this workspace.</h2><p>No Microsoft Entra or Google Workspace evidence boundary has been declared, so Denali does not present missing collection as zero discovered applications.</p></div><div className="result-count"><strong>N/A</strong><span>directory application coverage</span></div></section>
-      <section className="panel applicability-boundary"><CircleHelp /><div><span className="eyebrow">NOT ASSESSED</span><h3>No workforce directory is connected</h3><p>Connect Microsoft Entra or Google Workspace when workforce AI application discovery is in scope. Missing collection remains explicitly not assessed.</p></div></section>
+      <section className="page-intro"><div><h2>AI application discovery</h2><p>Directory coverage is unavailable for this workspace.</p></div><div className="result-count"><strong>N/A</strong><span>directory application coverage</span></div></section>
+      <section className="panel applicability-boundary"><CircleHelp /><div><span className="eyebrow">NOT ASSESSED</span><h3>No workforce directory is connected</h3><p>Connect Microsoft Entra or Google Workspace to review application access and consent.</p></div></section>
       <section className="shadow-principle"><ShieldCheck /><div><strong>Other connected evidence remains available.</strong><span>Source, deployment, identity, model, component, posture, and runtime evidence remain independently reviewable.</span></div></section>
     </div>;
   }
 
   return <div className="page-stack shadow-ai-page">
-    <section className="page-intro"><div><span className="eyebrow">ENTERPRISE AI APPLICATIONS</span><h2>See the AI your workforce has connected.</h2><p>Directory applications, consent, permissions, and observed use from Microsoft Entra and Google Workspace—catalog matches for review, never risk verdicts by themselves.</p></div><div className="result-count"><strong>{applications.length}</strong><span>catalog-matched AI applications</span><small>{categories.length} application categories</small></div></section>
+    <section className="page-intro"><div><h2>AI application discovery</h2><p>Review application permissions, consent and observed use in Microsoft Entra and Google Workspace.</p></div><div className="result-count"><strong>{applications.length}</strong><span>catalog-matched AI applications</span><small>{categories.length} application categories</small></div></section>
     <section className="shadow-signal-grid">
       <ShadowSignal icon={AppWindow} label="AI applications" value={applications.length} detail="exact catalog matches" coverage={latestCoverage.get(ENTRA_PLANES.applications)} />
       <ShadowSignal icon={Link2} label={hasWorkspaceBoundary ? "OAuth observations" : "Delegated grants"} value={delegatedGrants + workspaceOAuth.length} detail={hasWorkspaceBoundary ? "catalog-matched authorization activity" : "user-context permissions"} coverage={latestCoverage.get(GOOGLE_WORKSPACE_PLANES.oauth) ?? latestCoverage.get(ENTRA_PLANES.delegated)} />
@@ -2439,7 +2328,7 @@ function ShadowAiPage({
       </div>
     </section>
     <section className="panel shadow-activity-panel">
-      <PanelHeader eyebrow="OBSERVED USE" title="Recent directory AI activity" />
+      <div className="panel-header"><h3>Recent directory AI activity</h3></div>
       <div className="runtime-table" role="table" aria-label="Recent directory AI activity">
         <div className="runtime-table-head" role="row"><span>Activity</span><span>Type</span><span>Outcome</span><span>Actor</span><span>Provider</span><span>Occurred</span><span /></div>
         {directoryActivity.slice(0, 8).map((item) => <RuntimeActivityRow key={item.id} item={item} onClick={() => onOpenActivity(item.id)} />)}
@@ -2526,7 +2415,7 @@ function RuntimeActivityPage({
   const metricValue = (value: number) => assessed ? value : "N/A";
 
   return <div className="page-stack runtime-page">
-    <section className="page-intro"><div><span className="eyebrow">OBSERVED BEHAVIOR</span><h2>See how AI is actually used.</h2><p>Provider-neutral model, agent, tool, and AI application activity—kept separate from detections and issues.</p></div><div className="result-count"><strong>{assessed ? summary.last_24h : "N/A"}</strong><span>{assessed ? "observed in the last 24 hours" : "runtime activity coverage"}</span><small>{assessed ? `${summary.total} retained activity records` : "No non-fixture activity collection"}</small></div></section>
+    <section className="page-intro"><div><h2>Runtime activity</h2><p>Explore recorded activity from models, agents, tools and AI applications.</p></div><div className="result-count"><strong>{assessed ? summary.last_24h : "N/A"}</strong><span>{assessed ? "observed in the last 24 hours" : "runtime activity coverage"}</span><small>{assessed ? `${summary.total} retained activity records` : "No non-fixture activity collection"}</small></div></section>
     <section className="runtime-metric-grid">
       <RuntimeMetric icon={Activity} tone="total" label="Total activity" value={metricValue(summary.total)} detail={assessed ? "immutable observations" : "not collected"} />
       <RuntimeMetric icon={Clock3} tone="recent" label="Last 24 hours" value={metricValue(summary.last_24h)} detail={assessed ? "recent observations" : "not collected"} />
@@ -2625,9 +2514,9 @@ function RuntimeSessionDrawer({
     }
   };
 
-  return <div className="drawer-layer"><button className="drawer-scrim" onClick={onClose} aria-label="Close agent session" /><aside className="resource-drawer runtime-session-drawer" aria-label="Agent session investigation">
+  return <DetailDrawer className="resource-drawer runtime-session-drawer" label="Agent session investigation" onClose={onClose}>
     {!detail && !error ? <LoadingState compact /> : error ? <ErrorState message={error} subject="agent session" /> : detail && <>
-      <div className="drawer-header runtime-drawer-header"><button className="drawer-close" onClick={onClose}><X /></button><span className="asset-icon large violet"><Waypoints /></span><div><span>{titleCase(detail.provider)} AGENT SESSION</span><h2>{detail.agent_names?.join(", ") || "Unresolved agent"}</h2><p>{detail.account_uid ?? "Account unavailable"} · {detail.region ?? "unknown region"}</p></div><span className={`outcome-badge ${detail.outcome}`}>{titleCase(detail.outcome)}</span></div>
+      <div className="drawer-header runtime-drawer-header"><span className="asset-icon large violet"><Waypoints /></span><div><span>{titleCase(detail.provider)} AGENT SESSION</span><h2>{detail.agent_names?.join(", ") || "Unresolved agent"}</h2><p>{detail.account_uid ?? "Account unavailable"} · {detail.region ?? "unknown region"}</p></div><span className={`outcome-badge ${detail.outcome}`}>{titleCase(detail.outcome)}</span></div>
       <div className="finding-summary-strip"><span><strong>{detail.activity_count}</strong> spans</span><span><strong>{detail.tool_invocation_count}</strong> tool calls</span><span><strong>{detail.correlated_entity_count}</strong> correlated entities</span><span><strong>{detail.detection_count}</strong> detections</span></div>
       <div className="drawer-content"><div className="detail-stack">
         <div className="evidence-principle"><ShieldCheck /><div><strong>Metadata-only by design</strong><p>Prompts, responses, retrieved documents, tool arguments, and tool results are not collected. Investigation links preserve exact provider evidence and span order.</p></div><button className="secondary-action" disabled={exporting} onClick={exportEvidence}>{exporting ? <RefreshCw className="spin" /> : <Download />}{exporting ? "Exporting…" : "Export evidence"}</button></div>
@@ -2643,7 +2532,7 @@ function RuntimeSessionDrawer({
         {detail.truncated && <p className="fixture-note"><CircleAlert size={15} /> Timeline reached the bounded 2,000-event investigation limit.</p>}
       </div></div>
     </>}
-  </aside></div>;
+  </DetailDrawer>;
 }
 
 function RuntimeActivityDrawer({ activityId, tab, onTab, onClose, onOpenAsset }: { activityId: string; tab: "overview" | "evidence"; onTab: (tab: string) => void; onClose: () => void; onOpenAsset: (id: string) => void }) {
@@ -2658,14 +2547,14 @@ function RuntimeActivityDrawer({ activityId, tab, onTab, onClose, onOpenAsset }:
   const activity = detail ? ACTIVITY_META[detail.category] : null;
   const Icon = activity?.icon ?? Activity;
   const correlated = detail?.entities.filter((entity) => entity.asset_id !== null).length ?? 0;
-  return <div className="drawer-layer"><button className="drawer-scrim" onClick={onClose} aria-label="Close runtime activity detail" /><aside className="resource-drawer runtime-drawer" aria-label="Runtime activity detail">
+  return <DetailDrawer className="resource-drawer runtime-drawer" label="Runtime activity detail" onClose={onClose}>
     {!detail && !error ? <LoadingState compact /> : error ? <ErrorState message={error} subject="runtime activity" /> : detail && activity && <>
-      <div className="drawer-header runtime-drawer-header"><button className="drawer-close" onClick={onClose}><X /></button><span className={`asset-icon large ${activity.color}`}><Icon /></span><div><span>{activity.label}</span><h2>{detail.title}</h2><p>{detail.provider} · {detail.source_uid}</p></div><span className={`outcome-badge ${detail.outcome}`}>{titleCase(detail.outcome)}</span></div>
+      <div className="drawer-header runtime-drawer-header"><span className={`asset-icon large ${activity.color}`}><Icon /></span><div><span>{activity.label}</span><h2>{detail.title}</h2><p>{detail.provider} · {detail.source_uid}</p></div><span className={`outcome-badge ${detail.outcome}`}>{titleCase(detail.outcome)}</span></div>
       <div className="finding-summary-strip"><span><strong>{formatTime(detail.occurred_at)}</strong></span><span><strong>{detail.entities.length}</strong> observed entities</span><span><strong>{correlated}</strong> inventory correlated</span><span>{titleCase(detail.provider)}</span></div>
       <div className="drawer-tabs">{(["overview", "evidence"] as const).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => onTab(item)}>{titleCase(item)}{item === "overview" && <small>{detail.entities.length}</small>}</button>)}</div>
       <div className="drawer-content">{tab === "overview" ? <RuntimeActivityOverview detail={detail} onOpenAsset={onOpenAsset} /> : <RuntimeActivityEvidence detail={detail} />}</div>
     </>}
-  </aside></div>;
+  </DetailDrawer>;
 }
 
 function RuntimeActivityOverview({ detail, onOpenAsset }: { detail: RuntimeActivityDetail; onOpenAsset: (id: string) => void }) {
@@ -2716,7 +2605,7 @@ function RuntimeDetectionsPage({
   const evaluated = applicableEvaluations.length > 0;
 
   return <div className="page-stack detections-page">
-    <section className="page-intro"><div><span className="eyebrow">EVALUATED BEHAVIOR</span><h2>Investigate behavior that crossed an explicit threshold.</h2><p>Evidence-led detections derived from immutable runtime observations. A detection is a reviewable conclusion, not a confirmed incident.</p></div><div className="result-count"><strong>{evaluated ? summary.by_state.open ?? 0 : "N/A"}</strong><span>{evaluated ? "open runtime detections" : "detection applicability"}</span><small>{applicableEvaluations.length} applicable rules evaluated</small></div></section>
+    <section className="page-intro"><div><h2>Runtime detections</h2><p>Review activity that triggered detection rules. A detection alone does not confirm an incident.</p></div><div className="result-count"><strong>{evaluated ? summary.by_state.open ?? 0 : "N/A"}</strong><span>{evaluated ? "open runtime detections" : "detection applicability"}</span><small>{applicableEvaluations.length} applicable rules evaluated</small></div></section>
     <section className="runtime-metric-grid">
       <RuntimeMetric icon={Gauge} tone="total" label="Open detections" value={evaluated ? summary.by_state.open ?? 0 : "N/A"} detail={evaluated ? "evaluated conclusions" : "no applicable evaluation"} />
       <RuntimeMetric icon={CircleAlert} tone="failures" label="High severity" value={evaluated ? summary.open_by_severity.high ?? 0 : "N/A"} detail={evaluated ? "open detections" : "not evaluated"} />
@@ -2792,7 +2681,7 @@ function InvestigationsPage({ navigation, refreshVersion, onOpenInvestigation }:
   const urgent = (metrics.active_by_priority.critical ?? 0) + (metrics.active_by_priority.high ?? 0);
 
   return <div className="page-stack casework-page">
-    <section className="page-intro"><div><span className="eyebrow">ANALYST CASEWORK</span><h2>Move evidence-backed detections through accountable investigation.</h2><p>Cases preserve ownership, triage state, linked detections, and immutable history. They do not change a detection or declare an incident.</p></div><div className="result-count"><strong>{metrics.total}</strong><span>retained cases</span><small>{metrics.by_status.in_progress ?? 0} actively investigated</small></div></section>
+    <section className="page-intro"><div><h2>Investigations</h2><p>Track case ownership, triage, linked detections and the history of each investigation.</p></div><div className="result-count"><strong>{metrics.total}</strong><span>retained cases</span><small>{metrics.by_status.in_progress ?? 0} actively investigated</small></div></section>
     <section className="runtime-metric-grid">
       <RuntimeMetric icon={ClipboardList} tone="total" label="Active cases" value={metrics.total - (metrics.by_status.closed ?? 0)} detail={`${metrics.by_status.closed ?? 0} closed`} />
       <RuntimeMetric icon={CircleAlert} tone="failures" label="Critical or high" value={urgent} detail="active triage priority" />
@@ -2842,14 +2731,14 @@ function InvestigationDrawer({ investigationId, detections, tab, onTab, onClose,
     onChanged();
   }, [onChanged]);
 
-  return <div className="drawer-layer"><button className="drawer-scrim" onClick={onClose} aria-label="Close investigation case" /><aside className="resource-drawer casework-drawer" aria-label="Investigation case detail">
+  return <DetailDrawer className="resource-drawer casework-drawer" label="Investigation case detail" onClose={onClose}>
     {!detail && !error ? <LoadingState compact /> : error ? <ErrorState message={error} subject="investigation case" /> : detail && <>
-      <div className="drawer-header casework-drawer-header"><button className="drawer-close" onClick={onClose}><X /></button><span className="asset-icon large teal"><ClipboardList /></span><div><span>INVESTIGATION CASE</span><h2>{detail.title}</h2><p>Version {detail.version} · opened {formatTime(detail.created_at)}</p></div><span className={`severity-badge ${detail.priority}`}>{titleCase(detail.priority)}</span></div>
+      <div className="drawer-header casework-drawer-header"><span className="asset-icon large teal"><ClipboardList /></span><div><span>INVESTIGATION CASE</span><h2>{detail.title}</h2><p>Version {detail.version} · opened {formatTime(detail.created_at)}</p></div><span className={`severity-badge ${detail.priority}`}>{titleCase(detail.priority)}</span></div>
       <div className="finding-summary-strip"><span className={`finding-state ${detail.status}`}>{titleCase(detail.status)}</span><span><strong>{detail.owner_user_id ? "Assigned" : "Unassigned"}</strong> ownership</span><span><strong>{detail.detection_count}</strong> linked detections</span><span><strong>{detail.events.length}</strong> retained events</span><span>Updated <strong>{formatTime(detail.updated_at)}</strong></span></div>
       <div className="drawer-tabs">{(["overview", "detections", "history"] as const).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => onTab(item)}>{titleCase(item)}{item === "detections" && <small>{detail.detection_count}</small>}{item === "history" && <small>{detail.events.length}</small>}</button>)}</div>
       <div className="drawer-content">{tab === "overview" ? <InvestigationOverview detail={detail} canWrite={canWrite} onUpdated={acceptUpdate} /> : tab === "detections" ? <InvestigationDetections detail={detail} detections={detections} canWrite={canWrite} onUpdated={acceptUpdate} onOpenDetection={onOpenDetection} /> : <InvestigationHistory detail={detail} />}</div>
     </>}
-  </aside></div>;
+  </DetailDrawer>;
 }
 
 function InvestigationOverview({ detail, canWrite, onUpdated }: { detail: RuntimeInvestigationDetail; canWrite: boolean; onUpdated: (detail: RuntimeInvestigationDetail) => void }) {
@@ -2990,14 +2879,14 @@ function RuntimeDetectionDrawer({ detectionId, evaluations, tab, onTab, onClose,
     api.detection(detectionId).then(setDetail).catch((cause) => setError(cause instanceof Error ? cause.message : "Unable to load runtime detection"));
   }, [detectionId]);
   useEffect(() => { loadDetail(); }, [loadDetail]);
-  return <div className="drawer-layer"><button className="drawer-scrim" onClick={onClose} aria-label="Close runtime detection detail" /><aside className="resource-drawer detection-drawer" aria-label="Runtime detection detail">
+  return <DetailDrawer className="resource-drawer detection-drawer" label="Runtime detection detail" onClose={onClose}>
     {!detail && !error ? <LoadingState compact /> : error ? <ErrorState message={error} subject="runtime detection" /> : detail && <>
-      <div className="drawer-header detection-drawer-header"><button className="drawer-close" onClick={onClose}><X /></button><span className="asset-icon large coral"><Gauge /></span><div><span>BEHAVIOR DETECTION</span><h2>{detail.title}</h2><p>{detail.rule_uid}</p></div><span className={`severity-badge ${detail.severity}`}>{titleCase(detail.severity)}</span></div>
+      <div className="drawer-header detection-drawer-header"><span className="asset-icon large coral"><Gauge /></span><div><span>BEHAVIOR DETECTION</span><h2>{detail.title}</h2><p>{detail.rule_uid}</p></div><span className={`severity-badge ${detail.severity}`}>{titleCase(detail.severity)}</span></div>
       <div className="finding-summary-strip"><span className={`finding-state ${detail.state}`}>{titleCase(detail.state)}</span><span><strong>{Math.round(detail.confidence * 100)}%</strong> evidence confidence</span><span><strong>{detail.activities.length}</strong> activities</span><span><strong>{detail.assets.length}</strong> exact assets</span><span>Last seen <strong>{formatTime(detail.last_seen_at)}</strong></span></div>
       <div className="drawer-tabs">{(["overview", "investigation", "evidence"] as const).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => onTab(item)}>{titleCase(item)}{item === "evidence" && <small>{detail.activities.length + detail.assets.length}</small>}</button>)}</div>
       <div className="drawer-content">{tab === "overview" ? <RuntimeDetectionOverview detail={detail} onOpenAsset={onOpenAsset} canWrite={canWrite} onChanged={loadDetail} /> : tab === "investigation" ? <RuntimeDetectionInvestigation detail={detail} evaluation={evaluations.find((item) => item.rule_uid === detail.rule_uid) ?? null} onOpenActivity={onOpenActivity} onOpenAsset={onOpenAsset} onOpenInvestigation={onOpenInvestigation} canWrite={canWrite} /> : <RuntimeDetectionEvidence detail={detail} onOpenActivity={onOpenActivity} onOpenAsset={onOpenAsset} />}</div>
     </>}
-  </aside></div>;
+  </DetailDrawer>;
 }
 
 function RuntimeDetectionOverview({ detail, onOpenAsset, canWrite, onChanged }: { detail: RuntimeDetectionDetail; onOpenAsset: (id: string) => void; canWrite: boolean; onChanged: () => void }) {
@@ -3818,13 +3707,13 @@ export function ConnectionsPage({
 
   return <div ref={connectionsRoot} className="page-stack connections-page">
     {!setupOpen && <section className="page-intro connection-intro">
-      <div><span className="eyebrow">EVIDENCE SOURCES</span><h2>Connect and manage your evidence sources.</h2><p>Grant read-only access, verify the selected resources, then collect evidence. Existing connections and their saved access stay unchanged.</p></div>
+      <div><h2>Connections</h2><p>Manage read-only access, validate resources and collect evidence.</p></div>
       {canWrite && <div className="connection-intro-actions">
         <button data-connector-focus="add" className="primary-action" onClick={() => { setNativeRequested(false); setWizardPhase("grant"); onShowCreate(!showCreate); }}><Plus /> {showCreate ? "Close setup" : "Add connection"}</button>
       </div>}
     </section>}
     {!canWrite && !temporaryReadOnly && <section className="read-only-banner"><ShieldCheck /><div><strong>Read-only organization role</strong><span>An organization admin must create, validate, disable, or delete connections.</span></div></section>}
-    {!setupOpen && <section className="connection-boundary"><ShieldCheck /><div><strong>Connection health is not a risk verdict.</strong><span>A healthy connection means the configured role and declared validation calls worked. It does not mean collection is complete, findings are absent, or the connected environment is safe.</span></div></section>}
+    {!setupOpen && <section className="connection-boundary"><ShieldCheck /><div><strong>Connection health measures access only.</strong><span>Successful validation does not guarantee complete collection or an absence of risk.</span></div></section>}
     {entraSetupReturn && <div className={`connection-consent-return ${entraSetupReturn.state}`}>
       {entraSetupReturn.state === "succeeded" ? <CircleCheck /> : <CircleAlert />}
       <span><strong>{entraSetupReturn.state === "succeeded" ? "Microsoft Entra admin consent recorded" : "Microsoft Entra admin consent was not completed"}</strong><small>{entraSetupReturn.state === "succeeded" ? "Denali verified the one-time callback, bound the exact customer tenant, discarded the setup state, and started read-only Microsoft Graph validation." : entraSetupReturn.detail ?? "Return to this connection and launch consent again. No tenant access was recorded."}</small></span>
@@ -3888,8 +3777,20 @@ export function ConnectionsPage({
     </ConnectionOnboardingWizard>}
     {!setupOpen && <div className="connections-layout">
       <section className="panel connection-list-panel">
-        <PanelHeader eyebrow="SOURCES" title={`${connections.length} connection${connections.length === 1 ? "" : "s"}`} />
-        <div className="connection-list">{connections.map((connection) => <button key={connection.id} className={selected?.id === connection.id ? "active" : ""} onClick={() => onSelect(connection.id)}><ConnectionProviderIcon provider={connection.provider} /><span><strong>{connection.display_name}</strong><small>{connection.provider === "aws" ? `${connection.configuration.account_id} · ${(connection.configuration.coverage_mode ?? "automatic") === "automatic" ? "all enabled regions" : (connection.configuration.regions ?? []).join(", ")}` : connection.provider === "azure" ? `${connection.configuration.tenant_id} · ${connection.configuration.subscriptions?.length ?? 0} selected subscriptions` : connection.provider === "azure_repos" ? `${connection.configuration.organization} · ${connection.configuration.repositories?.length ?? 0} exact repositories` : connection.provider === "entra" ? `${connection.configuration.tenant_id} · tenant-wide Graph read` : connection.provider === "gcp" ? `${connection.configuration.projects?.length ?? 0} selected projects` : connection.provider === "google_workspace" ? `${connection.configuration.domain} · domain-wide audit read` : `${connection.configuration.account_login ?? "not installed"} · ${connection.configuration.repositories?.length ?? 0} exact repositories`}</small></span><ConnectionHealth connection={connection} /></button>)}{connections.length === 0 && <div className="empty-state"><CloudCog /><strong>No connections configured</strong><span>Create a cloud, directory, workspace, or source-repository connection to begin.</span></div>}</div>
+        <div className="panel-header"><h3>Connected sources</h3><span>{connections.length}</span></div>
+        <div className="connection-list">
+          {connections.map((connection) => (
+            <button key={connection.id} aria-pressed={selected?.id === connection.id}
+              className={selected?.id === connection.id ? "active" : ""} onClick={() => onSelect(connection.id)}>
+              <ConnectionProviderIcon provider={connection.provider} />
+              <span><strong>{connection.display_name}</strong><small>{connectionScopeLabel(connection)}</small></span>
+              <ConnectionHealth connection={connection} />
+            </button>
+          ))}
+          {connections.length === 0 && <div className="empty-state"><CloudCog /><strong>No connections configured</strong>
+            <span>{canWrite ? "Add a cloud, directory, workspace or repository connection to begin." : "Ask a workspace admin to add a connection."}</span>
+          </div>}
+        </div>
       </section>
       {selected && <div className={`connection-detail-stack ${canWrite ? "" : "read-only-detail"}`} data-connector-focus="detail" tabIndex={-1} role="region" aria-label="Connection details">
         {!canWrite && <p className="connector-read-only-note">{temporaryReadOnly ? "Connection changes are paused while the update is verified." : "Read-only access. Organization administrators manage setup and run connection actions."}</p>}
@@ -4469,20 +4370,33 @@ function GitHubValidationResult({ result }: { result: ConnectionValidationResult
   return <div className={result.state}><span>{result.state === "passed" ? <CircleCheck /> : result.state === "failed" ? <CircleAlert /> : <CircleHelp />}</span><div><strong>{result.label}</strong><small>{titleCase(result.state)} · {titleCase(result.plane)}</small><p>{result.detail}</p></div></div>;
 }
 
-function Sources({ coverage }: { coverage: Coverage[] }) {
+function Sources({ coverage, connections }: { coverage: Coverage[]; connections: Connection[] }) {
+  const byId = new Map(connections.map((connection) => [connection.id, connection]));
   const grouped = coverage.reduce<Map<string, Coverage[]>>((result, item) => {
     const key = `${item.connector_id}:${item.connection_id}`;
     result.set(key, [...(result.get(key) ?? []), item]);
     return result;
   }, new Map());
-  return <div className="page-stack"><section className="page-intro"><div><span className="eyebrow">COVERAGE BEFORE COUNTS</span><h2>Know exactly what each source could see.</h2><p>Denali keeps partial, failed, unsupported, and unknown coverage visible—never disguised as zero risk.</p></div></section><section className="source-grid">{[...grouped.entries()].map(([key, items]) => {
-    const healthy = items.every((item) => item.state === "complete");
+  return <div className="page-stack"><section className="page-intro"><div><h2>Sources and coverage</h2><p>Check collection scope and gaps for each source before interpreting results.</p></div></section><section className="source-grid">{!grouped.size && <div className="panel overview-empty"><Waypoints /><strong>No collection results yet</strong><span>Review your connections and collect evidence to see source coverage.</span></div>}{[...grouped.entries()].map(([key, items]) => {
+    const connection = byId.get(items[0].connection_id);
+    const complete = items.every((item) => item.state === "complete");
     const scopes = [...new Set(items.map((item) => item.scope))];
     const latestCollection = items.reduce((latest, item) => item.collected_at > latest ? item.collected_at : latest, items[0].collected_at);
     const fixtureSource = items[0].connector_id === "denali.demo" || items[0].connector_id.startsWith("denali.demo.");
-    const HealthIcon = healthy ? CircleCheck : CircleAlert;
+    const HealthIcon = complete ? CircleCheck : CircleAlert;
     return <div className="panel source-card" key={key}>
-      <div className="source-card-head"><span className="connector-icon"><Waypoints /></span><div><span>CONNECTOR</span><h3>{items[0].connector_id}</h3><p>{items[0].connection_id}</p></div><span className={`source-health ${healthy ? "healthy" : "attention"}`}><HealthIcon /> {healthy ? "Healthy" : "Needs attention"}</span></div>
+      <div className="source-card-head">
+        {connection ? <ConnectionProviderIcon provider={connection.provider} /> : <span className="connector-icon"><Waypoints /></span>}
+        <div>
+          <span>{connection ? CONNECTION_PROVIDER_LABELS[connection.provider] : "Connector"}</span>
+          <h3>{connection?.display_name ?? items[0].connector_id}</h3>
+          {connection && <p>{items[0].connector_id}</p>}
+          <p>{items[0].connection_id}</p>
+        </div>
+        <span className={complete ? "source-health healthy" : "source-health attention"}>
+          <HealthIcon /> {complete ? "Complete" : "Incomplete"}
+        </span>
+      </div>
       <div className="source-meta"><span><Clock3 />Last collection <strong>{formatTime(latestCollection)}</strong></span><span><Fingerprint />{scopes.length === 1 ? "Scope" : "Scopes"} <strong>{scopes.length === 1 ? scopes[0] : `${scopes.length} declared scopes`}</strong></span></div>
       <div className="source-planes"><h4>Declared collection planes</h4>{items.map((item) => <CoverageRow key={`${item.plane}-${item.scope}`} item={item} />)}</div>
       {fixtureSource && <div className="fixture-banner"><CircleHelp /><span><strong>Transparent fixture source</strong>This connector exists only to exercise the local product experience.</span></div>}
@@ -4536,16 +4450,16 @@ function ResourceDrawer({
 
   const itemMeta = detail ? meta(detail.kind) : FALLBACK_META;
   const Icon = itemMeta.icon;
-  return <div className="drawer-layer"><button className="drawer-scrim" onClick={onClose} aria-label="Close resource detail" /><aside className="resource-drawer" aria-label="Resource detail">
+  return <DetailDrawer className="resource-drawer" label="Resource detail" onClose={onClose}>
     {!detail && !error ? <LoadingState compact /> : error ? <ErrorState message={error} /> : detail && <>
-      <div className="drawer-header"><button className="drawer-close" onClick={onClose}><X /></button><span className={`asset-icon large ${itemMeta.color}`}><Icon /></span><div><span>{itemMeta.label}</span><h2>{detail.assertions[0]?.display_name ?? shortKey(detail.natural_key)}</h2><p>{detail.natural_key}</p></div><span className={`lifecycle-badge ${detail.lifecycle_state}`}><span />{titleCase(detail.lifecycle_state)}</span></div>
+      <div className="drawer-header"><span className={`asset-icon large ${itemMeta.color}`}><Icon /></span><div><span>{itemMeta.label}</span><h2>{detail.assertions[0]?.display_name ?? shortKey(detail.natural_key)}</h2><p>{detail.natural_key}</p></div><span className={`lifecycle-badge ${detail.lifecycle_state}`}><span />{titleCase(detail.lifecycle_state)}</span></div>
       {canWrite ? <div className="drawer-actions"><span>Governance</span>{(["approved", "unreviewed", "unwanted"] as const).map((status) => <button key={status} disabled={saving} className={detail.governance_status === status ? "active" : ""} onClick={() => void updateGovernance(status)}>{status === "approved" ? <CircleCheck /> : status === "unwanted" ? <CircleAlert /> : <CircleHelp />}{titleCase(status)}</button>)}</div> : <div className="drawer-read-only"><ShieldCheck /> Governance is read-only for organization members.</div>}
       <div className="drawer-tabs">{(["overview", "relationships", "evidence"] as const).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => onTab(item)}>{titleCase(item)}{item === "relationships" && <small>{detail.relationships.length}</small>}{item === "evidence" && <small>{detail.assertions.length}</small>}</button>)}</div>
       <div className="drawer-content">
         {tab === "overview" ? <OverviewTab detail={detail} activities={assetActivities} onOpenAsset={onOpenAsset} onOpenActivity={onOpenActivity} /> : tab === "relationships" ? <RelationshipsTab detail={detail} onOpenAsset={onOpenAsset} /> : <EvidenceTab detail={detail} />}
       </div>
     </>}
-  </aside></div>;
+  </DetailDrawer>;
 }
 
 function OverviewTab({
