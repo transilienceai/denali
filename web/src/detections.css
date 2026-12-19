@@ -1,0 +1,174 @@
+/* Runtime analysis and rule coverage share the same surfaces as the metrics below them. */
+.detections-page { container: detections / inline-size; }
+
+.behavior-reasoner-panel,
+.behavior-evaluation-strip > div,
+.detection-coverage-card {
+  display: grid;
+  align-items: center;
+  gap: var(--spacing-md);
+  padding: var(--spacing-md);
+  border: 1px solid var(--line);
+  border-radius: var(--border-radius-sm);
+  background: var(--panel);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.behavior-reasoner-panel {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+.behavior-reasoner-panel.configured,
+.behavior-evaluation-strip > .behavioral_candidate {
+  border-color: color-mix(in srgb, var(--accent) 24%, var(--line));
+  background: color-mix(in srgb, var(--accent-soft) 35%, var(--panel));
+}
+.behavior-reasoner-icon,
+.detection-coverage-icon {
+  display: grid;
+  place-items: center;
+  width: var(--spacing-xl);
+  height: var(--spacing-xl);
+  border-radius: var(--border-radius-xs);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.behavior-reasoner-icon { width: var(--spacing-2xl); height: var(--spacing-2xl); }
+.behavior-reasoner-icon svg { width: var(--spacing-lg); }
+.behavior-reasoner-copy,
+.behavior-reasoner-state,
+.behavior-evaluation-strip > div > span,
+.detection-coverage-card > div {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-2xs);
+}
+.behavior-reasoner-copy > small {
+  color: var(--accent);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: .06em;
+}
+.behavior-reasoner-copy strong {
+  font-size: var(--heading-xs-font-size);
+  line-height: var(--heading-xs-line-height);
+}
+.behavior-reasoner-panel :is(small, p, code, .behavior-reasoner-error),
+.behavior-evaluation-strip :is(small, p, em, button),
+.behavior-reasoner-state > span,
+.detection-coverage-state {
+  font-size: var(--body-xs-font-size);
+  line-height: var(--body-xs-line-height);
+}
+.behavior-reasoner-panel p,
+.behavior-evaluation-strip p {
+  margin: 0;
+  color: var(--color-role-text-content-subtle);
+}
+.behavior-reasoner-copy p { max-width: 105ch; }
+.behavior-reasoner-copy code,
+.behavior-evaluation-strip em { color: var(--muted); font-style: normal; }
+.behavior-reasoner-error { color: var(--color-role-status-critical-foreground); }
+.behavior-reasoner-state { align-items: flex-end; text-align: right; }
+.behavior-reasoner-state > span,
+.detection-coverage-state {
+  padding: var(--spacing-3xs) var(--spacing-xs);
+  border-radius: var(--border-radius-round);
+  font-weight: var(--font-weight-semibold);
+}
+.behavior-reasoner-state .offline {
+  background: var(--color-role-surface-component-subtle);
+  color: var(--color-role-text-content-subtle);
+}
+.behavior-reasoner-state .primary-action { margin-top: var(--spacing-2xs); min-height: 34px; }
+.behavior-reasoner-state .primary-action:disabled {
+  opacity: 1;
+  background: var(--color-role-surface-component-subtle);
+  color: var(--muted);
+  cursor: not-allowed;
+}
+.behavior-reasoner-state .primary-action:has(.spin) { cursor: progress; }
+
+.behavior-evaluation-strip { display: grid; gap: var(--spacing-xs); }
+.behavior-evaluation-strip > div { grid-template-columns: 6rem minmax(0, 1fr) auto; }
+.behavior-evaluation-strip > div > span strong { font-size: var(--heading-md-font-size); }
+.behavior-evaluation-strip p { margin-block: var(--spacing-2xs); }
+.behavior-evaluation-strip button {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-2xs);
+  padding: var(--spacing-xs);
+  border: 0;
+  border-radius: var(--border-radius-xs);
+  background: transparent;
+  color: var(--accent);
+  font-weight: var(--font-weight-semibold);
+  cursor: pointer;
+}
+.behavior-evaluation-strip button:hover { background: var(--accent-soft); }
+.behavior-evaluation-strip button svg { width: var(--spacing-md); height: var(--spacing-md); }
+
+.detection-coverage-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--spacing-md);
+}
+.detection-applicability-empty { grid-column: 1 / -1; }
+.detection-coverage-card {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--spacing-sm);
+}
+.detection-coverage-card small { font-family: ui-monospace, monospace; }
+.detection-coverage-card p { margin: 0; }
+.detection-coverage-icon svg { width: 18px; }
+.detection-coverage-icon,
+.detection-coverage-state { background: var(--amber-soft); color: var(--caution); }
+.detection-coverage-card.unknown :is(.detection-coverage-icon, .detection-coverage-state) {
+  background: var(--color-role-surface-component-subtle);
+  color: var(--color-role-text-content-subtle);
+}
+.behavior-reasoner-state .ready,
+.detection-coverage-card.complete :is(.detection-coverage-icon, .detection-coverage-state) {
+  background: var(--green-soft);
+  color: var(--green);
+}
+.detection-coverage-card.failed :is(.detection-coverage-icon, .detection-coverage-state) {
+  background: var(--color-role-status-critical-subtle);
+  color: var(--color-role-status-critical-foreground);
+}
+
+@container detections (max-width: 56rem) {
+  .detection-coverage-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@container detections (max-width: 42rem) {
+  .behavior-reasoner-panel,
+  .behavior-evaluation-strip > div {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    gap: var(--spacing-sm);
+  }
+  .behavior-reasoner-state {
+    grid-column: 1 / -1;
+    flex-flow: row wrap;
+    align-items: center;
+    gap: var(--spacing-xs);
+    padding-top: var(--spacing-sm);
+    border-top: 1px solid var(--line);
+    text-align: left;
+  }
+  .behavior-reasoner-state .primary-action { margin: 0 0 0 auto; }
+  .behavior-evaluation-strip > div > :last-child { grid-column: 2; justify-self: start; }
+}
+@container detections (max-width: 28rem) {
+  .behavior-reasoner-panel,
+  .behavior-evaluation-strip > div,
+  .detection-coverage-card { padding: var(--spacing-sm); gap: var(--spacing-xs); }
+  .behavior-reasoner-icon { width: var(--spacing-xl); height: var(--spacing-xl); }
+  .behavior-reasoner-icon svg { width: 18px; }
+  .behavior-reasoner-state .primary-action { width: 100%; }
+  .behavior-evaluation-strip > div { grid-template-columns: minmax(0, 1fr); }
+  .behavior-evaluation-strip > div > span { flex-direction: row; align-items: baseline; }
+  .behavior-evaluation-strip > div > :last-child { grid-column: 1; }
+  .detection-coverage-card { grid-template-columns: auto minmax(0, 1fr); }
+  .detection-coverage-state { grid-column: 2; justify-self: start; }
+}

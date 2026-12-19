@@ -1,11 +1,59 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { JSDOM } from "jsdom";
 
 const tokens = readFileSync(new URL("../src/design-tokens.css", import.meta.url), "utf8");
 const styles = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
 const index = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 const favicon = readFileSync(new URL("../public/favicon.ico", import.meta.url));
+const entry = readFileSync(new URL("../src/design-system.css", import.meta.url), "utf8");
+const sheets = [...entry.matchAll(/@import "\.\/(.+?\.css)";/g)].map(([, name]) => ({
+  name, css: readFileSync(new URL(`../src/${name}`, import.meta.url), "utf8"),
+}));
+
+// Check the winning declarations in the actual import order. JSDOM leaves var() references intact.
+function themedDocument(content: string) {
+  const css = [tokens, ...sheets.map(({ css }) => css.replace(/^@import .*$/gm, ""))].join("\n");
+  const { window } = new JSDOM(`<!doctype html><style>${css}</style><div class="app-shell">${content}</div>`);
+  const style = (selector: string) => window.getComputedStyle(window.document.querySelector(selector)!);
+  return { window, style };
+}
+
+test("the sidebar, header and organization switcher follow the selected theme", (t) => {
+  const { window, style } = themedDocument(`
+    <aside class="sidebar"><button class="nav-button" aria-current="page">Overview</button></aside>
+    <header class="topbar"><div class="identity-control">
+      <button class="cl-organizationSwitcherTrigger"><span class="cl-organizationPreviewMainIdentifier">Demo</span></button>
+    </div></header>`);
+  t.after(() => window.close());
+  for (const theme of ["light", "dark", "light"]) {
+    window.document.documentElement.className = theme;
+    const surface = style(".app-shell").getPropertyValue("--navigation-surface");
+    assert.ok(surface);
+    assert.equal(surface === "var(--panel)", theme === "light");
+    assert.equal(style(".sidebar").background, "var(--navigation-surface)");
+    assert.equal(style(".topbar").background, "var(--navigation-surface)");
+    assert.equal(style(".cl-organizationPreviewMainIdentifier").color, "var(--ink)");
+    assert.equal(style(".nav-button").color, "var(--accent)");
+  }
+});
+
+test("analysis and evaluation cards pair readable foregrounds with themed panels", (t) => {
+  const { window, style } = themedDocument(`
+    <section class="behavior-reasoner-panel configured"></section>
+    <section class="behavior-reasoner-panel unconfigured"></section>
+    <section class="behavior-evaluation-strip"><div class="behavioral_candidate"></div><div></div></section>
+    <section class="detection-coverage-card complete"><span class="detection-coverage-state">Complete</span></section>`);
+  t.after(() => window.close());
+  window.document.documentElement.className = "dark";
+  for (const selector of [".configured", ".unconfigured", ".behavioral_candidate", ".behavior-evaluation-strip > div:last-child", ".detection-coverage-card"]) {
+    assert.match(style(selector).background, /var\(--panel\)/, selector);
+    assert.equal(style(selector).color, "var(--ink)", selector);
+  }
+  assert.equal(style(".detection-coverage-state").color, "var(--green)");
+  assert.doesNotMatch(sheets.map(({ css }) => css).join("\n"), /\.detection-coverage-state\s*\{[^}]*display:\s*none/);
+});
 
 test("vendors the canonical Transilience role-token snapshot for plain CSS", () => {
   assert.match(tokens, /Snapshot digest: d0a557b38a98/);
@@ -58,10 +106,6 @@ test("ships Denali's favicon from the public root", () => {
 });
 
 test("workspace styles use defined roles, type tokens and shared motion settings", () => {
-  const entry = readFileSync(new URL("../src/design-system.css", import.meta.url), "utf8");
-  const sheets = [...entry.matchAll(/@import "\.\/(.+?\.css)";/g)].map(([, name]) => ({
-    name, css: readFileSync(new URL(`../src/${name}`, import.meta.url), "utf8"),
-  }));
   assert.equal(sheets[0]?.name, "styles.css");
   const definitions = new Set(
     [tokens, ...sheets.map(({ css }) => css)].flatMap((css) =>

@@ -2,6 +2,7 @@
    Transilience token snapshot, maps Denali roles, and sets the base layout. */
 @import "./styles.css";
 @import "./dataViews.css";
+@import "./detections.css";
 @import "./overview.css";
 @import "./detailViews.css";
 @import "./onboarding.css";

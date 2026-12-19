@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "product": "denali",
+  "change": "no_external_change",
+  "reason": "Browser styles follow the selected theme for navigation, behavioral analysis, rule coverage and discovery evidence. Status values, permissions, API calls and stored data are unchanged.",
+  "capabilities": [],
+  "contract_files": [],
+  "documentation_files": [],
+  "test_files": [],
+  "cli": {
+    "impact": "none",
+    "reason": "No command, scope or machine-readable result changes."
+  },
+  "gateway": {
+    "impact": "none",
+    "reason": "No capability, adapter or receiver contract changes."
+  }
+}

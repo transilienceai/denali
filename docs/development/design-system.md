@@ -9,11 +9,16 @@ Use the same visual language from workspace selection through setup, evidence re
 | `design-tokens.css` | Vendored Transilience snapshot. Refresh from the canonical export. Leave the generated values intact. |
 | `styles.css` | Imports the snapshot, assigns Denali roles and defines shell layout, legacy views and base controls. |
 | `overview.css`, `dataViews.css` | Overview cards, metrics and coverage, then shared list controls, tables and nested evidence panels. |
+| `detections.css` | Behavioral analysis, evaluation results and rule coverage, including narrow layouts. |
 | `detailViews.css` | Resource drawers, tabs, evidence properties, investigation timelines and casework. |
 | `onboarding.css` | Native and shared provider selection, forms, progress and validation coverage. |
 | `states.css`, `motion.css` | Loading, errors, animations and the reduced-motion policy. |
 
 Use `--canvas` for the page, `--panel` for raised content, `--line` for separators, `--ink` for primary text, `--muted` for supporting text and `--accent` for links and selected controls. The brand mark and chart use `--color-role-foreground-brand`. Pair action and status backgrounds with their foreground roles and a visible label. Use the type, spacing and radius tokens. Keep color literals and pixel font sizes out of feature sheets.
+
+The sidebar and top bar share `--navigation-surface` in expanded, compact and mobile layouts. Use the light panel in light mode and keep the darker navigation surface scoped to the dark theme. Check the workspace name, hover, focus and current page after switching themes in both directions and reloading.
+
+Use neutral panels for rule coverage and put state colors on the icon and text badge. Keep the label visible on phones. Use `--caution` with `--amber-soft` for partial coverage. Unknown coverage has its own neutral label. Check analysis with and without a configured model, including long identifiers, pending work, errors and candidate rows.
 
 ## Compose a screen
 

@@ -3,7 +3,6 @@
   --inset: var(--spacing-lg);
   --detail-tint: color-mix(in srgb, var(--accent-soft) 58%, var(--panel));
   --detail-edge: color-mix(in srgb, var(--color-role-foreground-brand) 22%, var(--panel));
-  --caution: color-mix(in srgb, var(--color-role-status-medium-foreground) 70%, var(--ink));
   background: var(--canvas);
   color: var(--ink);
   font-size: var(--body-sm-font-size);
