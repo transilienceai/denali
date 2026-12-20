@@ -1121,6 +1121,18 @@ def _apply_hosted_privacy_profile(
         "otlp_genai": otlp_activity_attributes,
         "runtime_sensor": ocsf_activity_attributes,
     }[source_contract]
+    allowed_entity_attributes = {
+        "agent_beacon": {"collection_method", "enrollment_binding", "resource_type"},
+        "openshell": {"enrollment_binding", "pid"},
+        "otlp_genai": {"enrollment_binding", "identity_basis"},
+        "runtime_sensor": {
+            "container_uid",
+            "enrollment_binding",
+            "pid",
+            "pod_uid",
+            "resource_type",
+        },
+    }[source_contract]
     for activity in normalized.activity.activities:
         payload = dict(activity.evidence.payload)
         record_digest = payload.get("record_sha256")
@@ -1161,6 +1173,11 @@ def _apply_hosted_privacy_profile(
                             else "Runtime evidence sensor"
                         ),
                         asset=canonical_sensor_ref,
+                        attributes={
+                            key: value
+                            for key, value in dict(entity.attributes).items()
+                            if key in allowed_entity_attributes
+                        },
                     )
                 )
                 continue
@@ -1182,6 +1199,11 @@ def _apply_hosted_privacy_profile(
                         in {ActivityEntityRole.RESOURCE, ActivityEntityRole.WORKLOAD}
                         else None
                     ),
+                    attributes={
+                        key: value
+                        for key, value in dict(entity.attributes).items()
+                        if key in allowed_entity_attributes
+                    },
                 )
             )
         class_uid = safe_payload.get("class_uid", 0)

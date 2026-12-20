@@ -6,6 +6,11 @@ package-local metadata-recipe sender. This document fixes the interoperable wire
 [ADR 0047](0047-otlp-genai-receiver-rollout.md). The Release B code in this revision is not a
 hosted-acceptance claim. A sender must not infer aliases or alternate serialization.
 
+MESH-003 Release A adds dark reader compatibility for the future `agent_beacon` archive contract
+under [ADR 0048](0048-agent-beacon-metadata-profile-and-rollout.md). It does not add that value to
+the human enrollment writer or browser. The Agent Beacon machine clauses below therefore describe
+rolling-deployment compatibility, not a currently reachable hosted source.
+
 The REG-008 OpenShell and REG-009 runtime-sensor implementations reuse one private spool/retry
 transport. OTLP GenAI uses the same enrolled identity and durable continuity contract but sends a
 tightly bounded Protobuf request for server-side privacy projection instead of a client-created
@@ -15,6 +20,8 @@ archive. The source-specific privacy and operating contracts are documented in t
 metadata recipe and package-local sender are documented in the
 [hosted OTLP GenAI sender](../development/otlp-genai-hosted-sender.md) runbook. None of these
 reference implementations makes a hosted-acceptance claim.
+The dormant Agent Beacon adapter is documented in the
+[hosted Agent Beacon sender](../development/agent-beacon-hosted-sender.md) runbook.
 
 ## Trust boundaries
 
@@ -31,13 +38,19 @@ reference implementations makes a hosted-acceptance claim.
   short-lived checksum-, size-, type-, encryption-, and cache-bound PUT. Only their control request
   enters FastAPI. Bounded OTLP bytes enter FastAPI, are projected in memory, and are discarded;
   only the deterministic sanitized ZIP is written to private storage by the server.
+- The Agent Beacon compatibility reader uses the same archive transport only after a separate
+  activation creates a source-bound enrollment. Release A has no supported path to create that
+  identity, so parser and worker support do not make the route reachable for Agent Beacon.
 
 ## Version and archive contract
 
 - Authorization scheme: `Denali-Sensor-V1`
 - Canonical envelope prefix: `DENALI-SENSOR-REQUEST-V1`
 - Outer evidence schema: exact string `1`
-- Enrollment and loss source contract: exact string `openshell`, `runtime_sensor`, or `otlp_genai`
+- Human enrollment source contract in this release: exact string `openshell`, `runtime_sensor`, or
+  `otlp_genai`; `agent_beacon` is deliberately rejected until MESH-003 Release B
+- Machine archive and loss compatibility readers also recognize exact string `agent_beacon`, but
+  only an already source-bound key could authenticate it
 - Initial archive type: exact `application/zip`
 - Maximum compressed archive size: 262,144,000 bytes
 - Control request content type: exact `application/json`
@@ -74,6 +87,11 @@ expiry ceiling, and optional exact workload binding are server-owned.
 
 An OTLP sender uses the same route with `source_contract` set to `otlp_genai`. The authenticated
 administrator selects that contract; the trace/log request cannot select or override it.
+
+MESH-003 Release A rejects `source_contract=agent_beacon` at this human route with the ordinary
+bounded request-validation response. No browser option or supported operator workflow can create
+an Agent Beacon enrollment or key. Release B must change that writer explicitly; the wider machine
+reader is not permission to infer or synthesize an enrollment.
 
 The sensor generates an Ed25519 key pair locally and exchanges the token once:
 
@@ -128,7 +146,7 @@ environment=<server-assigned enrollment environment>
 signed_at=<Unix seconds>
 expires_at=<Unix seconds>
 nonce=<canonical unpadded base64url>
-source_contract=<openshell|runtime_sensor|otlp_genai>
+source_contract=<agent_beacon|openshell|runtime_sensor|otlp_genai>
 schema_version=<1|->
 sequence_start=<positive decimal|->
 sequence_end=<positive decimal|->
@@ -143,6 +161,11 @@ and `-` for schema, sequence, and object digest. OTLP trace/log requests sign
 `source_contract=otlp_genai`, schema `1`, their exact single sequence,
 `application/x-protobuf`, and `object_sha256=-`. The request carries no client source field; the
 server resolves the enrolled contract and verifies the signature against that value.
+
+`agent_beacon` appears in the canonical grammar so Release A readers can validate future archive
+requests consistently during a rolling deployment. It remains unreachable until Release B creates
+the matching enrollment server-side. A key enrolled for another source contract cannot sign an
+Agent Beacon request.
 
 ### Known-answer vector
 
@@ -227,6 +250,27 @@ Success has an empty `application/x-protobuf` body, `Cache-Control: no-store`, a
 `X-Denali-Job-Id`. Errors contain only a fixed JSON code and optional bounded `Retry-After`; they
 never reflect Protobuf values or identity existence.
 
+## Agent Beacon archive compatibility
+
+The future Agent Beacon source uses the ordinary signed archive initiation, checksum-bound private
+PUT, completion, ordering, loss, durable receipt, normalization, evaluation, and cleanup protocol.
+Its outer schema is exact string `1`; the deterministic ZIP contains only `manifest.json` and
+`events.jsonl`. The inner profile is `denali.agent_beacon.metadata.v1`, and the accepted upstream
+event identity is exact Beacon `vendor=beacon`, `product=endpoint-agent`, schema `1.0`.
+
+Projection occurs on the sender host before the archive enters the spool. The archive contains
+only reviewed metadata, digests, explicit upstream version provenance, known-unmapped field names,
+and bounded unknown/content/redaction counts. It does not contain raw Beacon JSONL, prompts,
+responses, messages, command lines or output, tool arguments or results, file paths or diff
+content, user or host identity, credentials, or arbitrary field names and values. The hosted
+worker independently validates the profile and manifest summaries before publication.
+
+Release A permits readers, constraints, workers, and health projections to understand this shape
+but does not permit the administrator to create its enrollment. The upload and loss endpoints must
+continue to require an existing active Agent-Beacon-bound key; they do not create, upgrade, or
+reinterpret a sensor identity from the request body. See ADR 0048 for activation, acceptance, and
+rollback gates.
+
 ## Evidence upload
 
 ### 1. Initiate
@@ -297,6 +341,9 @@ archive and no normalization job. Exact replay returns the original receipt. Ove
 contradictory evidence remains explicit ordering/coverage truth; missing evidence is never treated
 as safe. An OTLP sender reports an unrecoverable local sequence interval through this same route
 with `source_contract=otlp_genai`; it does not manufacture an empty trace/log request.
+After MESH-003 Release B activation, an Agent Beacon sender uses the same loss route with
+`source_contract=agent_beacon`. Release A cannot authenticate that value because it cannot create
+the required source-bound enrollment.
 
 ## Key rotation and revocation
 

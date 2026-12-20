@@ -343,6 +343,46 @@ test("OTLP metadata health remains explicit without embedding enrollment control
   } finally { rendered.close(); }
 });
 
+test("Agent Beacon health remains readable as compatibility-only metadata", () => {
+  const beacon = sensor({
+    id: "66666666-6666-4666-8666-666666666666",
+    source_contract: "agent_beacon",
+    display_name: "Eiger Agent Beacon adapter",
+  });
+  const base = snapshot([beacon]);
+  const health: RuntimeSensorHealth = {
+    ...base,
+    summary: { ...base.summary, expected: 2, pending_enrollment: 1 },
+    pending_enrollments: [{
+      id: "77777777-7777-4777-8777-777777777777",
+      display_name: "Existing Agent Beacon expectation",
+      environment: "denali-dev",
+      source_contract: "agent_beacon",
+      workload_asset_id: null,
+      expected_cadence_seconds: 300,
+      state: "pending",
+      expected: true,
+      enrolled: false,
+      created_at: "2026-12-20T00:55:00Z",
+      expires_at: "2026-12-20T01:05:00Z",
+    }],
+  };
+  const rendered = render(health, true);
+  try {
+    const card = rendered.document.querySelector<HTMLElement>(".runtime-sensor-card");
+    const heading = card?.querySelector("h4");
+    assert.ok(card);
+    assert.equal(card.getAttribute("aria-labelledby"), heading?.id);
+    assert.equal(heading?.textContent, "Eiger Agent Beacon adapter");
+    assert.match(card.textContent ?? "", /Agent Beacon harness metadata/);
+    assert.match(card.textContent ?? "", /Existing sources only/);
+    assert.match(card.textContent ?? "", /New enrollment and installation are not available/);
+    assert.match(card.textContent ?? "", /Denali may retain harness, action, model, tool, decision, timing, status and destination metadata/);
+    assert.match(card.textContent ?? "", /Prompts, responses, command lines, tool arguments\/results, file paths, local identities and arbitrary fields are excluded before transport/);
+    assert.match(rendered.document.querySelector(".runtime-pending-enrollment")?.textContent ?? "", /Existing Agent Beacon expectationAgent Beacon/);
+  } finally { rendered.close(); }
+});
+
 test("runtime coverage tolerates a pre-OTLP health response during rolling deploy", () => {
   const oldResponse = sensor({ otlp: undefined });
   const rendered = render(snapshot([oldResponse]));

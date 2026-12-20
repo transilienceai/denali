@@ -226,14 +226,16 @@ function SensorCard({ item, canWrite = false, busyAction = null, onDisable, onDe
       : Network;
   const attention = runtimeSensorNeedsAttention(item);
   const otlp = item.otlp;
+  const isAgentBeacon = item.source_contract === "agent_beacon";
   const disableAction = `disable:${item.id}`;
   const deleteAction = `delete:${item.id}`;
-  return <article className="runtime-sensor-card" data-attention={attention}>
+  const headingId = `runtime-sensor-${item.id}`;
+  return <article className="runtime-sensor-card" data-attention={attention} aria-labelledby={headingId}>
     <header>
       <span className="runtime-sensor-icon"><ContractIcon aria-hidden="true" /></span>
       <div>
         <small>{item.source_contract === "openshell" ? "OpenShell evidence" : item.source_contract === "otlp_genai" ? "OTLP GenAI metadata" : item.source_contract === "agent_beacon" ? "Agent Beacon harness metadata" : "Runtime sensor evidence"}</small>
-        <h4>{item.display_name}</h4>
+        <h4 id={headingId}>{item.display_name}</h4>
         <p>{item.environment} · epoch {item.epoch} · {formatCadence(item.expected_cadence_seconds)}</p>
       </div>
       <div className="runtime-sensor-card-lifecycle">
@@ -280,6 +282,8 @@ function SensorCard({ item, canWrite = false, busyAction = null, onDisable, onDe
         <div><small>Evaluation lag</small><strong>{formatDuration(item.pipeline.evaluation_lag_seconds)}</strong><span>{item.pipeline.evaluation_coverage_state ? `${titleCase(item.pipeline.evaluation_coverage_state)} evaluation coverage` : "No coverage conclusion"}</span></div>
         <div><small>Behavior analysis</small><strong>{titleCase(item.pipeline.behavior_state)}</strong><span>Optional reasoning; separate from deterministic source health</span></div>
         {otlp?.applicable && <div><small>OTLP projection</small><strong className={otlp.projection_present ? "good" : "critical"}>{otlp.projection_present ? `${otlp.record_count ?? 0} ${otlp.signal ?? "records"}` : "Missing"}</strong><span>{otlp.redacted_attribute_count ?? 0} content attributes redacted · {otlp.unmapped_attribute_count ?? 0} unmapped</span></div>}
+        {isAgentBeacon && <div><small>Agent Beacon compatibility</small><strong>Existing sources only</strong><span>Health for previously configured sources remains visible. New enrollment and installation are not available.</span></div>}
+        {isAgentBeacon && <div><small>Retained data boundary</small><strong>Reviewed metadata only</strong><span>Denali may retain harness, action, model, tool, decision, timing, status and destination metadata. Prompts, responses, command lines, tool arguments/results, file paths, local identities and arbitrary fields are excluded before transport.</span></div>}
       </div>
       <div className="runtime-trace-identifiers">
         <span>Sensor <code>{item.id}</code></span>
@@ -395,7 +399,7 @@ export function RuntimeSensorCoverageView({ health, refreshing = false, refreshE
 
 type EnrollmentDraft = {
   display_name: string;
-  source_contract: RuntimeEvidenceEnrollmentSourceContract;
+  source_contract: Exclude<RuntimeEvidenceEnrollmentSourceContract, "agent_beacon">;
   expected_cadence_seconds: number;
   workload_asset_id: string;
 };
@@ -415,6 +419,10 @@ function EnrollmentAdministration({ assets, created, busy, onCreate, onClose }: 
   });
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState(false);
+  const enrollmentTokenId = created ? `runtime-enrollment-token-${created.id}` : undefined;
+  const installCommandId = created ? `runtime-enrollment-install-${created.id}` : undefined;
+  const stateCommandId = created ? `runtime-enrollment-state-${created.id}` : undefined;
+  const senderCommandId = created ? `runtime-enrollment-command-${created.id}` : undefined;
   const workloads = useMemo(
     () => assets.filter((asset) => asset.kind === "ai_workload" && asset.lifecycle_state !== "deleted")
       .sort((left, right) => (left.display_name ?? left.natural_key).localeCompare(right.display_name ?? right.natural_key)),
@@ -424,13 +432,9 @@ function EnrollmentAdministration({ assets, created, busy, onCreate, onClose }: 
     ? `denali-openshell-sender --state-dir /var/lib/denali/openshell-sender enroll --origin ${window.location.origin}`
     : created?.source_contract === "otlp_genai"
       ? `denali-otlp-genai-sender --state-dir /var/lib/denali/otlp-genai-sender enroll --origin ${window.location.origin}`
-      : created?.source_contract === "agent_beacon"
-        ? `denali-agent-beacon-sender --state-dir /var/lib/denali/agent-beacon-sender enroll --origin ${window.location.origin}`
       : `denali-runtime-sensor-sender --state-dir /var/lib/denali/runtime-sensor-sender enroll --origin ${window.location.origin}`;
   const privacyBoundary = draft.source_contract === "otlp_genai"
     ? "The package-local sender accepts only a closed metadata recipe and validates generated trace or log Protobuf against Denali's reviewed profile. Denali projects it again in memory. Raw OTLP, prompts, responses, span names, log bodies, tool arguments/results, credentials, and unknown attributes are not retained."
-    : draft.source_contract === "agent_beacon"
-      ? "Beacon remains the collector. The Denali sender reads Beacon JSONL and keeps only reviewed action, harness, model, tool, decision, timing, status and destination metadata. Prompts, responses, command lines, tool arguments/results, file paths, user or host identity, credentials and arbitrary fields are excluded before transport."
     : "The sender contract excludes prompts, responses, tool arguments/results, credentials, headers, bodies, command arguments, and environment values.";
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -454,14 +458,13 @@ function EnrollmentAdministration({ assets, created, busy, onCreate, onClose }: 
     <header><div><small>ADMINISTRATOR CONTROL</small><h4 id="runtime-enrollment-admin-heading">{created ? "Enroll the sender now" : "Create a one-time sender enrollment"}</h4><p>{created ? "This token cannot be recovered after this panel closes. The sender generates and retains its own private key." : "The active Organization and hosted environment are resolved by the server. No tenant identifier or credential is entered here."}</p></div><button type="button" className="secondary-action" disabled={busy} onClick={onClose}><X aria-hidden="true" />Close</button></header>
     {created ? <div className="runtime-enrollment-result" role="status">
       <div className="runtime-enrollment-warning"><CircleAlert aria-hidden="true" /><span><strong>Copy the token once</strong>Keep it only long enough to complete enrollment. Do not place it in a command line, ticket, log, screenshot, or repository.</span></div>
-      <label><span>One-time enrollment token</span><div><code data-sensitive="true">{created.enrollment_token}</code><button type="button" className="secondary-action" onClick={() => void copyToken()}><Copy aria-hidden="true" />{copied ? "Copied" : "Copy token"}</button></div>{copyError ? <small role="alert">Clipboard access failed. Select and copy the token manually; do not save it after enrollment.</small> : null}</label>
-      {created.source_contract === "otlp_genai" ? <div className="runtime-enrollment-setup"><label><span>Install the package-local sender</span><code>python -m pip install 'denali-ai-security[otlp-sender]'</code></label><label><span>Prepare owner-only state</span><code>install -d -m 0700 /var/lib/denali/otlp-genai-sender</code><small>Run installation, directory preparation, enrollment, enqueue and flush as the dedicated sender service account.</small></label></div> : null}
-      {created.source_contract === "agent_beacon" ? <div className="runtime-enrollment-setup"><label><span>Install the package-local adapter</span><code>python -m pip install 'denali-ai-security[sensor]'</code></label><label><span>Prepare owner-only state</span><code>install -d -m 0700 /var/lib/denali/agent-beacon-sender</code><small>Point enqueue at Beacon's customer-managed JSONL export. Denali does not install or duplicate Beacon collectors.</small></label></div> : null}
-      <label><span>Run the package-local sender on the isolated host</span><code>{senderCommand}</code><small>The sender creates and retains its Ed25519 private key in this state directory. Denali receives only the public key.</small></label>
+      <label htmlFor={enrollmentTokenId}><span>One-time enrollment token</span><div><code data-sensitive="true"><output id={enrollmentTokenId}>{created.enrollment_token}</output></code><button type="button" className="secondary-action" onClick={() => void copyToken()}><Copy aria-hidden="true" />{copied ? "Copied" : "Copy token"}</button></div>{copyError ? <small role="alert">Clipboard access failed. Select and copy the token manually; do not save it after enrollment.</small> : null}</label>
+      {created.source_contract === "otlp_genai" ? <div className="runtime-enrollment-setup"><label htmlFor={installCommandId}><span>Install the package-local sender</span><code><output id={installCommandId}>python -m pip install 'denali-ai-security[otlp-sender]'</output></code></label><label htmlFor={stateCommandId}><span>Prepare owner-only state</span><code><output id={stateCommandId}>install -d -m 0700 /var/lib/denali/otlp-genai-sender</output></code><small>Run installation, directory preparation, enrollment, enqueue and flush as the dedicated sender service account.</small></label></div> : null}
+      <label htmlFor={senderCommandId}><span>Run the package-local sender on the isolated host</span><code><output id={senderCommandId}>{senderCommand}</output></code><small>The sender creates and retains its Ed25519 private key in this state directory. Denali receives only the public key.</small></label>
       <div className="runtime-enrollment-facts"><span>Contract <strong>{titleCase(created.source_contract)}</strong></span><span>Expires <strong>{formatTimestamp(created.expires_at)}</strong></span><span>Workload binding <strong>{created.workload_asset_id ?? "Unresolved"}</strong></span></div>
     </div> : <form className="runtime-enrollment-form" aria-busy={busy} onSubmit={(event) => void submit(event)}>
       <label><span>Sender name</span><input required disabled={busy} autoComplete="off" maxLength={120} value={draft.display_name} onChange={(event) => setDraft((current) => ({ ...current, display_name: event.target.value }))} placeholder="Eiger runtime sensor" /></label>
-      <label><span>Evidence contract</span><select disabled={busy} value={draft.source_contract} onChange={(event) => setDraft((current) => ({ ...current, source_contract: event.target.value as EnrollmentDraft["source_contract"] }))}><option value="runtime_sensor">Runtime sensor · process and network metadata</option><option value="openshell">OpenShell · policy, prover and OCSF metadata</option><option value="otlp_genai">OTLP GenAI · OpenTelemetry and OpenInference metadata</option><option value="agent_beacon">Agent Beacon · agent harness metadata</option></select></label>
+      <label><span>Evidence contract</span><select disabled={busy} value={draft.source_contract} onChange={(event) => setDraft((current) => ({ ...current, source_contract: event.target.value as EnrollmentDraft["source_contract"] }))}><option value="runtime_sensor">Runtime sensor · process and network metadata</option><option value="openshell">OpenShell · policy, prover and OCSF metadata</option><option value="otlp_genai">OTLP GenAI · OpenTelemetry and OpenInference metadata</option></select></label>
       <label><span>Expected reporting cadence</span><select disabled={busy} value={draft.expected_cadence_seconds} onChange={(event) => setDraft((current) => ({ ...current, expected_cadence_seconds: Number(event.target.value) }))}><option value={30}>Every 30 seconds</option><option value={60}>Every minute</option><option value={300}>Every 5 minutes</option><option value={900}>Every 15 minutes</option><option value={3600}>Every hour</option></select></label>
       <label><span>Exact workload binding (optional)</span><select disabled={busy} value={draft.workload_asset_id} onChange={(event) => setDraft((current) => ({ ...current, workload_asset_id: event.target.value }))}><option value="">Unresolved until evidence links an exact workload</option>{workloads.map((asset) => <option value={asset.id} key={asset.id}>{asset.display_name ?? asset.natural_key} · {asset.natural_key}</option>)}</select><small>Only exact existing AI workloads are offered. Leaving this unresolved does not manufacture an identity edge.</small></label>
       <div className="runtime-enrollment-privacy"><ShieldCheck aria-hidden="true" /><span><strong>Metadata-only boundary</strong>{privacyBoundary}</span></div>
@@ -510,6 +513,9 @@ export function RuntimeSensorCoverage({ refreshVersion, onViewDetections, canWri
         expected_cadence_seconds: draft.expected_cadence_seconds,
         workload_asset_id: draft.workload_asset_id || null,
       });
+      if (created.source_contract === "agent_beacon") {
+        throw new Error("Agent Beacon enrollment and installation are not available yet.");
+      }
       setCreatedEnrollment(created);
       setRetryVersion((value) => value + 1);
     } catch (cause) {

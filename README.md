@@ -179,7 +179,8 @@ The installed entrypoints include `denali-repo-scan`, `denali-mcp-observe`,
 `denali-aws-stack-posture`, `denali-repository-posture`, `denali-code-to-cloud`,
 `denali-kubernetes-import`, `denali-ocsf-import`, `denali-syft-import`, `denali-grype-import`,
 `denali-activity-import`, `denali-openshell-sender`, `denali-runtime-sensor-import`,
-`denali-runtime-sensor-sender`, `denali-otlp-genai-sender`, `denali-aws-runtime`,
+`denali-runtime-sensor-sender`, `denali-otlp-genai-sender`,
+`denali-agent-beacon-sender`, `denali-aws-runtime`,
 `denali-gcp-vertex-runtime`,
 `denali-gcp-deployments-scan`, and
 `denali-entra-scan`. Use each command's `--help` output for its exact scope and inputs.
@@ -187,6 +188,14 @@ The installed entrypoints include `denali-repo-scan`, `denali-mcp-observe`,
 The OTLP sender is a closed metadata-recipe utility rather than a generic exporter. Its privacy,
 installation, queue, loss, and hosted-acceptance boundaries are documented in the
 [hosted OTLP GenAI sender runbook](docs/development/otlp-genai-hosted-sender.md).
+
+The Agent Beacon entrypoint is a dark MESH-003 compatibility artifact in this revision. It
+projects customer-managed Beacon JSONL into `denali.agent_beacon.metadata.v1`; Beacon remains the
+collector. The human enrollment API and browser do not offer `agent_beacon`, so the sender cannot
+be enrolled or operated as a hosted source until a separate reviewed activation release. Its
+profile, upstream-version and unmapped-field provenance, privacy boundary, future operating
+sequence, and rollback gate are documented in the
+[Agent Beacon sender runbook](docs/development/agent-beacon-hosted-sender.md).
 
 ## Provider onboarding
 
@@ -247,7 +256,10 @@ Start with the product and evidence boundaries, then follow only the slice being
   [runtime detections](docs/architecture/0017-evidence-led-runtime-detections.md), including
   [AWS AgentCore AIDR](docs/architecture/0035-aws-agentcore-runtime-detection-and-response.md)
   and [Azure Foundry AIDR](docs/architecture/0036-azure-foundry-runtime-detection-and-response.md)
-  plus [runtime sensors and governed Skills](docs/architecture/0043-runtime-sensors-and-governed-skills.md)
+  plus [runtime sensors and governed Skills](docs/architecture/0043-runtime-sensors-and-governed-skills.md),
+  [OTLP GenAI metadata profile](docs/architecture/0046-otlp-genai-metadata-profile.md),
+  [OTLP receiver rollout](docs/architecture/0047-otlp-genai-receiver-rollout.md), and
+  [Agent Beacon metadata profile and rollout](docs/architecture/0048-agent-beacon-metadata-profile-and-rollout.md)
 
 Product-preview definitions remain available for
 [inventory](docs/product/inventory-preview.md),
@@ -264,6 +276,9 @@ Pending acceptance is not the same as planned implementation:
 
 Documented planned or deferred capabilities are not shipped:
 
+- Agent Beacon enrollment and hosted ingestion activation. MESH-003 Release A includes only the
+  metadata profile, package-local sender, reader/worker/health compatibility, and migration needed
+  for a later rollout; it creates no enrollment and carries no deployment or acceptance claim.
 - Complete hosted create, setup/callback, validate, collect, disable, and delete acceptance for
   every enabled provider; the individual production records remain authoritative.
 - Complete the shared P0 operating gate in the

@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from cryptography.hazmat.primitives import serialization
 
+from denali import agent_beacon_sender as sender_module
 from denali.agent_beacon_profile import (
     AGENT_BEACON_EVENTS_NAME,
     AGENT_BEACON_MANIFEST_NAME,
@@ -69,6 +70,8 @@ def _event(**updates: object) -> dict[str, object]:
             "protocol": {"version": "2025-06-18"},
             "resource": {"uri": "customer://private"},
         },
+        "network": {"transport": "tcp", "private": SECRET},
+        "rpc": {"method": "private", "payload": SECRET},
         "server": {"address": "api.salesforce.com", "port": 443},
         "approval": {"required": True, "decision": "denied", "reason": SECRET},
         "policy": {
@@ -146,7 +149,14 @@ def test_sender_excludes_content_and_preserves_explicit_mapping_provenance(
         "agent_versions": ["1.3.61"],
         "harness_versions": ["2.1.0"],
     }
-    assert manifest["summary"]["known_unmapped_fields"] == ["message", "prompt", "raw", "user"]
+    assert manifest["summary"]["known_unmapped_fields"] == [
+        "message",
+        "network",
+        "prompt",
+        "raw",
+        "rpc",
+        "user",
+    ]
     [event] = events
     assert event["event"]["action"] == "mcp.tool_invoked"
     assert event["event"]["fidelity"] == "observed"
@@ -322,12 +332,57 @@ def test_private_material_in_retained_metadata_is_redacted_and_marks_partial(
 ) -> None:
     credential = "ghp_" + "A" * 32
     event = _event()
+    event["event"] = {
+        **event["event"],  # type: ignore[arg-type]
+        "category": credential,
+        "fidelity": credential,
+    }
+    event["severity"] = credential
+    event["origin"] = credential
+    event["endpoint"] = {"os": credential, "agent_version": credential}
     event["tool"] = {"name": credential}
     event["model"] = credential
     event["harness"] = {
         "name": credential,
         "version": credential,
-        "collection_method": "hook",
+        "profile": credential,
+        "compat_source": credential,
+        "collection_method": credential,
+    }
+    event["run"] = {
+        "provider": credential,
+        "workflow": credential,
+        "job": credential,
+        "event_name": credential,
+        "run_attempt": credential,
+        "run_id": credential,
+        "commit": credential,
+    }
+    event["action"] = {"id": credential, "replay_of": credential, "kind": credential}
+    event["mcp"] = {
+        "server": credential,
+        "tool": credential,
+        "method": {"name": credential},
+        "protocol": {"version": credential},
+    }
+    event["approval"] = {"required": True, "decision": credential}
+    event["policy"] = {"id": credential, "name": credential, "decision": credential}
+    event["file"] = {
+        "operation": credential,
+        "language": credential,
+        "diff_hash": credential,
+    }
+    event["server"] = {"address": credential, "port": 443}
+    event["session"] = {"id": credential}
+    event["trace"] = {
+        "id": credential,
+        "span_id": credential,
+        "parent_span_id": credential,
+    }
+    event["gen_ai"] = {
+        "provider": {"name": credential},
+        "request": {"model": credential},
+        "response": {"model": credential},
     }
     source = _write_jsonl(tmp_path / "beacon.jsonl", [event])
 
@@ -337,8 +392,8 @@ def test_private_material_in_retained_metadata_is_redacted_and_marks_partial(
     assert credential.encode() not in raw
     assert "tool" not in projected
     assert "model" not in projected
-    assert projected["harness"] == {"collection_method": "hook"}
-    assert projected["mapping"]["redacted_metadata_count"] >= 4
+    assert "harness" not in projected
+    assert projected["mapping"]["redacted_metadata_count"] >= 20
     evidence = AgentBeaconConnector().collect(tmp_path / "projected")
     assert evidence.activity.coverage[0].state is CoverageState.PARTIAL
 
@@ -404,3 +459,24 @@ def test_source_mutation_during_read_is_rejected(
     monkeypatch.setattr(os, "fstat", mutate_before_final_stat)
     with pytest.raises(AgentBeaconSenderError, match="changed during read"):
         prepare_agent_beacon_archive(source, SenderStateStore(tmp_path / "state"))
+
+
+def test_source_byte_line_and_record_limits_fail_closed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    one = _write_jsonl(tmp_path / "one.jsonl", [_event()])
+    monkeypatch.setattr(sender_module, "MAX_AGENT_BEACON_SOURCE_BYTES", one.stat().st_size - 1)
+    with pytest.raises(AgentBeaconSenderError, match="source size is invalid"):
+        prepare_agent_beacon_archive(one, SenderStateStore(tmp_path / "state-a"))
+
+    monkeypatch.setattr(sender_module, "MAX_AGENT_BEACON_SOURCE_BYTES", 64 * 1024 * 1024)
+    monkeypatch.setattr(sender_module, "MAX_AGENT_BEACON_LINE_BYTES", 64)
+    with pytest.raises(AgentBeaconSenderError, match="line exceeds"):
+        prepare_agent_beacon_archive(one, SenderStateStore(tmp_path / "state-b"))
+
+    two = _write_jsonl(tmp_path / "two.jsonl", [_event(), _event(sequence=8)])
+    monkeypatch.setattr(sender_module, "MAX_AGENT_BEACON_LINE_BYTES", 512 * 1024)
+    monkeypatch.setattr(sender_module, "MAX_AGENT_BEACON_RECORDS", 1)
+    with pytest.raises(AgentBeaconSenderError, match="record bound exceeded"):
+        prepare_agent_beacon_archive(two, SenderStateStore(tmp_path / "state-c"))

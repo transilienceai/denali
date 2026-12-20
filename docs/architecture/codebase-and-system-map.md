@@ -193,6 +193,18 @@ with a fresh nonce, and advances its durable checkpoint only after the receiver 
 receipt/job acknowledgement. It is not a generic OTLP exporter and requires a reviewed Eiger
 instrumentation bridge for hosted acceptance.
 
+`src/denali/agent_beacon_profile.py` is the dark MESH-003 Release A metadata boundary for exact
+Agent Beacon `beacon`/`endpoint-agent` schema `1.0` JSONL. The package-local
+`agent_beacon_sender.py` reads customer-managed Beacon exports, removes content and arbitrary
+fields before transport, and records explicit upstream endpoint-agent/harness versions,
+known-unmapped fields, unknown/content/redaction counts, skipped records, and loss.
+`connectors/agent_beacon.py` validates the projection and maps it into the canonical runtime sensor
+and activity model. Migration 040 and the worker/health readers are forward-compatible with the
+source, but the human enrollment API and browser deliberately do not create an `agent_beacon`
+enrollment in this release. The package and reader code therefore do not make Agent Beacon a
+reachable, deployed, or accepted production source. Activation and rollback are in
+[ADR 0048](0048-agent-beacon-metadata-profile-and-rollout.md).
+
 ## Connector and importer inventory
 
 All connectors return one or more immutable domain batches with connector ID, connection ID,
@@ -206,7 +218,7 @@ collection run ID, scope key, timestamp, observations, and coverage.
 | Azure | `azure_deployments.py`, `azure_agent_runtime_activity.py` | Container Apps, Function Apps, AKS, deployment identity and control-plane metadata, opt-in identifier-only Foundry agent configuration, plus metadata-only Foundry agent/model/tool spans from Application Insights. |
 | GCP | `gcp_deployments.py`, `gcp_vertex_activity.py` | Cloud Run, Cloud Run functions Gen2, GKE, Vertex model references, Cloud Audit Log runtime metadata. |
 | Microsoft Entra | `entra_ai.py` | Catalog-matched AI enterprise apps, service principals, grants, app roles, sign-ins, and application-management audits. |
-| Runtime imports | `activity_json.py`, `aws_bedrock_activity.py`, `aws_agent_runtime_activity.py`, `azure_agent_runtime_activity.py`, `openshell.py`, `runtime_sensor.py` | Provider-neutral Bedrock, Vertex, Workspace Gemini, and Entra activity; provider-native AgentCore and Azure Foundry spans; loss-aware OpenShell OCSF, policy, and prover evidence; and metadata-only OCSF process/network sensor bundles. |
+| Runtime imports | `activity_json.py`, `aws_bedrock_activity.py`, `aws_agent_runtime_activity.py`, `azure_agent_runtime_activity.py`, `openshell.py`, `runtime_sensor.py`, `agent_beacon.py` | Provider-neutral Bedrock, Vertex, Workspace Gemini, and Entra activity; provider-native AgentCore and Azure Foundry spans; loss-aware OpenShell OCSF, policy, and prover evidence; metadata-only OCSF process/network sensor bundles; and the dark compatibility reader for metadata-only Agent Beacon harness projections. |
 | Software supply chain | `syft_json.py`, `grype_json.py` | Component occurrences, scan subject identity, vulnerabilities, fixes, and exact component correlation. |
 | External findings | `ocsf_findings.py` | Scanner-neutral finding import without invented graph identity. |
 | Kubernetes | `kubernetes.py` | Bounded workload identity import shared across EKS, GKE, and AKS. |
@@ -269,6 +281,7 @@ The migration sequence is append-only:
 | `037` | Durable receipt-bound evaluation jobs, atomic detection/issue publication, and exact source-bound behavioral retry state. |
 | `038` | Dark OTLP GenAI source/transport compatibility, ingress-attempt provenance, append-only sanitized projection, health and bounded retention. |
 | `039` | Authenticated OTLP receiver leases, fenced retries, active-attempt bounds, server-projection staging and exact atomic receipt/projection/job acceptance. |
+| `040` | Dark Agent Beacon source, signed-archive transport, receipt and digest-index compatibility; no enrollment activation. |
 
 Never edit an applied migration. Add a new numbered migration. `src/denali/store/db.py` runs each
 migration once under a transaction-scoped PostgreSQL advisory lock. Hosted API startup never
@@ -444,7 +457,7 @@ separately.
 | Vulnerabilities and component identity | [ADR 0006](0006-sbom-first-vulnerability-model.md), [0013](0013-artifact-vulnerability-correlation.md), [0014](0014-package-occurrence-identity.md) |
 | Code-to-cloud semantics | [ADR 0010](0010-evidence-led-code-to-cloud.md), [0023](0023-provider-neutral-deployment-identity.md) |
 | Provider-specific code to cloud | [GCP 0024](0024-gcp-code-to-cloud.md), [Azure 0025](0025-azure-code-to-cloud.md), [AWS 0026](0026-aws-deployment-code-to-cloud.md), [Kubernetes 0027](0027-shared-kubernetes-code-to-cloud.md) |
-| Runtime activity and detections | [ADR 0015](0015-provider-neutral-runtime-activity.md), [0017](0017-evidence-led-runtime-detections.md), [AWS AgentCore AIDR 0035](0035-aws-agentcore-runtime-detection-and-response.md), [Azure Foundry AIDR 0036](0036-azure-foundry-runtime-detection-and-response.md), [Azure exact identity 0037](0037-azure-foundry-exact-runtime-identity.md), [OpenShell evidence boundary 0039](0039-openshell-evidence-boundary.md), [cross-system detections 0040](0040-cross-system-runtime-detections.md), [investigation workbench 0041](0041-runtime-investigation-workbench.md), [runtime sensors and governed Skills 0043](0043-runtime-sensors-and-governed-skills.md), [OTLP metadata profile 0046](0046-otlp-genai-metadata-profile.md), [OTLP receiver rollout 0047](0047-otlp-genai-receiver-rollout.md) |
+| Runtime activity and detections | [ADR 0015](0015-provider-neutral-runtime-activity.md), [0017](0017-evidence-led-runtime-detections.md), [AWS AgentCore AIDR 0035](0035-aws-agentcore-runtime-detection-and-response.md), [Azure Foundry AIDR 0036](0036-azure-foundry-runtime-detection-and-response.md), [Azure exact identity 0037](0037-azure-foundry-exact-runtime-identity.md), [OpenShell evidence boundary 0039](0039-openshell-evidence-boundary.md), [cross-system detections 0040](0040-cross-system-runtime-detections.md), [investigation workbench 0041](0041-runtime-investigation-workbench.md), [runtime sensors and governed Skills 0043](0043-runtime-sensors-and-governed-skills.md), [OTLP metadata profile 0046](0046-otlp-genai-metadata-profile.md), [OTLP receiver rollout 0047](0047-otlp-genai-receiver-rollout.md), [Agent Beacon profile and rollout 0048](0048-agent-beacon-metadata-profile-and-rollout.md) |
 | Entra application discovery | [ADR 0016](0016-entra-shadow-ai-and-runtime.md) |
 | Provider onboarding | [AWS 0018](0018-self-service-aws-connections.md), [Azure 0019](0019-self-service-azure-connections.md), [GCP 0020](0020-self-service-gcp-connections.md), [GitHub 0021](0021-self-service-github-connections.md), [Entra 0029](0029-self-service-entra-connections.md) |
 | Hosted deployment status and next actions | [Pilot checklist](../deployment/pilot-launch-checklist.md) |

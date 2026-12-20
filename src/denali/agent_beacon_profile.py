@@ -154,11 +154,9 @@ _MAPPED_TOP_LEVEL_FIELDS = frozenset(
         "harness",
         "mcp",
         "model",
-        "network",
         "origin",
         "policy",
         "product",
-        "rpc",
         "run",
         "schema_version",
         "sequence",
@@ -485,14 +483,17 @@ def _nested_content_field_count(value: object, *, keys: set[str] | None = None) 
         "system_instructions_text",
     }
     count = 0
-    stack = [value]
+    stack: list[object] = [value]
     while stack:
         item = stack.pop()
-        for key, child in item.items():
-            if key in content_keys:
-                count += 1
-            if isinstance(child, dict):
-                stack.append(child)
+        if isinstance(item, dict):
+            for key, child in item.items():
+                if key in content_keys:
+                    count += 1
+                if isinstance(child, (dict, list)):
+                    stack.append(child)
+        elif isinstance(item, list):
+            stack.extend(child for child in item if isinstance(child, (dict, list)))
     return count
 
 

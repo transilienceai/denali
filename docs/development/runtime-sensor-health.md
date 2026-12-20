@@ -46,6 +46,18 @@ The projection excludes enrollment tokens, public keys, signatures, nonces, obje
 URLs, source payloads, prompts, results, credentials, and arbitrary exception text. `Cache-Control:
 no-store` prevents browser or intermediary retention.
 
+MESH-003 Release A makes this common read model tolerant of
+`source_contract=agent_beacon` before activation. Such a sensor uses the ordinary reporting,
+continuity, processing, and coverage fields; the OTLP-specific projection block remains not
+applicable. Upstream Beacon project/schema, observed endpoint-agent and harness versions, mapping
+counts, and known-unmapped fields remain evidence on the canonical sensor assertion and activity,
+not credentials or a second health authority. Unmapped, unsupported, lost, incomplete, inferred,
+or redacted source evidence remains partial coverage.
+
+This reader compatibility does not create a source. Release A has no human API or browser option
+for an Agent Beacon enrollment, so a production health row cannot be created through the supported
+product path. See [ADR 0048](../architecture/0048-agent-beacon-metadata-profile-and-rollout.md).
+
 ## State derivation
 
 `source_health_state` answers whether the sender can currently be trusted to report on cadence.
@@ -108,11 +120,12 @@ successful load, the timestamped prior snapshot remains visible with a warning. 
 truncated snapshots are labeled unknown or partial rather than healthy or complete.
 
 Organization administrators can also use this surface to invoke the already reviewed human
-control routes. The browser can create a one-time `openshell` or `runtime_sensor` enrollment,
-optionally bind it to an exact existing `ai_workload`, revoke a pending enrollment, disable an
-active sensor, and delete a disabled sensor. Members receive the same read-only health projection
-without mutation controls. The API still resolves Organization, Denali tenant and deployment
-environment from the verified session; none of those identifiers is accepted from the form.
+control routes. The browser can create a one-time `openshell`, `runtime_sensor`, or `otlp_genai`
+enrollment, optionally bind it to an exact existing `ai_workload`, revoke a pending enrollment,
+disable an active sensor, and delete a disabled sensor. It deliberately does not offer
+`agent_beacon` in MESH-003 Release A. Members receive the same read-only health projection without
+mutation controls. The API still resolves Organization, Denali tenant and deployment environment
+from the verified session; none of those identifiers is accepted from the form.
 
 The enrollment token appears only in the immediate create response and remains only in component
 memory until the operator closes the panel or leaves the page. The UI warns against placing it in

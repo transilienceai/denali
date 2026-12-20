@@ -68,6 +68,13 @@ const createdOtlp: RuntimeSensorEnrollment = {
   enrollment_token: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 };
 
+const unexpectedAgentBeaconEnrollment: RuntimeSensorEnrollment = {
+  ...created,
+  display_name: "Eiger Agent Beacon adapter",
+  source_contract: "agent_beacon",
+  enrollment_token: "ccccccccccccccccccccccccccccccccccccccccccc",
+};
+
 function sensor(id: string, lifecycle_state: RuntimeSensorHealthItem["lifecycle_state"]): RuntimeSensorHealthItem {
   const inactive = lifecycle_state !== "active";
   return {
@@ -259,6 +266,7 @@ test("an administrator can enroll the metadata-only OTLP sender without exposing
     const selects = container.querySelectorAll<HTMLSelectElement>(".runtime-enrollment-form select");
     assert.ok(name);
     assert.match(selects[0]?.textContent ?? "", /OTLP GenAI · OpenTelemetry and OpenInference metadata/);
+    assert.equal(selects[0]?.querySelector('option[value="agent_beacon"]'), null);
     await inputValue(name, "Eiger OTLP exporter");
     await selectValue(selects[0]!, "otlp_genai");
     assert.match(container.querySelector(".runtime-enrollment-privacy")?.textContent ?? "", /accepts only a closed metadata recipe/i);
@@ -289,12 +297,68 @@ test("an administrator can enroll the metadata-only OTLP sender without exposing
     assert.ok(commands.every((command) => !command.includes(createdOtlp.enrollment_token)));
     assert.match(container.textContent ?? "", /creates and retains its Ed25519 private key/i);
     assert.equal(container.querySelector("[data-sensitive='true']")?.textContent, createdOtlp.enrollment_token);
+    for (const label of container.querySelectorAll<HTMLLabelElement>(".runtime-enrollment-result label")) {
+      assert.equal(label.control?.tagName, "OUTPUT");
+    }
 
     await act(async () => button("Close").click());
     assert.doesNotMatch(container.textContent ?? "", new RegExp(createdOtlp.enrollment_token));
     await act(async () => button("Enroll sender").click());
     assert.equal(container.querySelector("[data-sensitive='true']"), null);
     assert.ok(container.querySelector(".runtime-enrollment-form"));
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    client.runtimeEvidenceHealth = originalHealth;
+    client.createRuntimeSensorEnrollment = originalCreate;
+  }
+});
+
+test("Agent Beacon cannot be selected or activated from sender enrollment", async () => {
+  const originalHealth = client.runtimeEvidenceHealth;
+  const originalCreate = client.createRuntimeSensorEnrollment;
+  const requests: Array<Record<string, unknown>> = [];
+  client.runtimeEvidenceHealth = async () => emptyHealth;
+  client.createRuntimeSensorEnrollment = async (input) => {
+    requests.push(input);
+    return unexpectedAgentBeaconEnrollment;
+  };
+
+  try {
+    await act(async () => {
+      root.render(createElement(Component, { refreshVersion: 0, onViewDetections() {}, canWrite: true, assets: [] }));
+      await settle();
+    });
+    await act(async () => button("Enroll sender").click());
+
+    const contract = container.querySelector<HTMLSelectElement>(".runtime-enrollment-form select");
+    const name = container.querySelector<HTMLInputElement>(".runtime-enrollment-form input");
+    assert.ok(contract);
+    assert.ok(name);
+    assert.deepEqual([...contract.options].map((option) => option.value), [
+      "runtime_sensor",
+      "openshell",
+      "otlp_genai",
+    ]);
+    assert.doesNotMatch(container.textContent ?? "", /Agent Beacon · agent harness metadata/);
+    await inputValue(name, "Eiger runtime sensor");
+
+    const form = container.querySelector<HTMLFormElement>(".runtime-enrollment-form");
+    assert.ok(form);
+    await act(async () => {
+      form.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
+      await settle();
+    });
+
+    assert.deepEqual(requests, [{
+      display_name: "Eiger runtime sensor",
+      source_contract: "runtime_sensor",
+      expected_cadence_seconds: 60,
+      workload_asset_id: null,
+    }]);
+    assert.match(container.querySelector("[role='alert']")?.textContent ?? "", /Agent Beacon enrollment and installation are not available yet/);
+    assert.equal(container.querySelector("[data-sensitive='true']"), null);
+    assert.doesNotMatch(container.textContent ?? "", /denali-agent-beacon-sender|denali-ai-security\[sensor\]/);
   } finally {
     await act(async () => root.unmount());
     container.remove();

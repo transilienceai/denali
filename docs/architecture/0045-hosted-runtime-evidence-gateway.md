@@ -32,16 +32,22 @@ Version 1 accepts only the two contracts already implemented in this repository:
 
 Every batch declares one supported contract and schema version. The server records the requested
 and resolved versions. Unsupported versions are rejected before durable acceptance and update the
-sensor's bounded health metadata without retaining the payload. OTLP, Agent Beacon, Tetragon, and
-Falco use this same transport only after separate mapping and privacy reviews. This receiver is
-not an arbitrary JSON, log, trace, or packet ingestion endpoint.
+sensor's bounded health metadata without retaining the payload. OTLP uses the separately reviewed
+server-projection transport in [ADR 0047](0047-otlp-genai-receiver-rollout.md). Agent Beacon's
+mapping and privacy review is complete in
+[ADR 0048](0048-agent-beacon-metadata-profile-and-rollout.md), but its Release A archive and loss
+readers are dark compatibility only: the human API and browser cannot create the source-bound
+enrollment, and activation remains a separate release. Tetragon and Falco use this transport only
+after their own mapping and privacy reviews. This receiver is not an arbitrary JSON, log, trace,
+or packet ingestion endpoint.
 
-Version 1 uses the exact outer-bundle schema value `1` for both `openshell` and `runtime_sensor`,
-matching the two connector manifest contracts. Requested and resolved values are stored
-separately even though they are equal in this first exact-match registry. Values such as `v1`,
-`1.0`, `01`, `runtime-sensor.ocsf.v1`, and `latest` are not aliases. Per-record OCSF versions and
-the OpenShell policy/prover versions remain independently validated inner evidence and are not
-transport schema identifiers.
+Version 1 uses the exact outer-bundle schema value `1` for `openshell` and `runtime_sensor`, and
+the dark compatibility registry reserves the same value for future `agent_beacon` archives.
+Requested and resolved values are stored separately even though they are equal in this first
+exact-match registry. Values such as `v1`, `1.0`, `01`, `runtime-sensor.ocsf.v1`, and `latest` are
+not aliases. Per-record OCSF versions, the OpenShell policy/prover versions, and Agent Beacon's
+inner event schema remain independently validated evidence and are not transport schema
+identifiers.
 
 ### Enrollment and sensor identity
 

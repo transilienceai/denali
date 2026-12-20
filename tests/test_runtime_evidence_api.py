@@ -918,9 +918,10 @@ def test_agent_beacon_uses_signed_archive_transport_and_rejects_contract_mismatc
             headers=_upload_headers(body),
         )
         assert initiated.status_code == 201
-        assert initiated.json()["resolved_schema_version"] == "1"
+        assert initiated.headers["cache-control"] == "no-store"
         [intent] = repository.intents.values()
         assert intent["source_contract"] == "agent_beacon"
+        assert intent["resolved_schema_version"] == "1"
 
         mismatched = _raw_upload_body(contract="runtime_sensor")
         rejected = client.post(
@@ -1073,7 +1074,7 @@ def test_human_routes_preserve_clerk_role_and_server_resolved_tenant() -> None:
             headers={"Authorization": "Bearer member"},
             json={
                 "display_name": "Eiger",
-                "source_contract": "agent_beacon",
+                "source_contract": "runtime_sensor",
                 "expected_cadence_seconds": 60,
             },
         )
@@ -1090,7 +1091,7 @@ def test_human_routes_preserve_clerk_role_and_server_resolved_tenant() -> None:
         )
         assert invalid.status_code == 422
         assert "bbbbbbbb" not in invalid.text
-        beacon_created = client.post(
+        beacon_not_activated = client.post(
             "/v1/runtime-evidence/enrollments",
             headers={"Authorization": "Bearer admin"},
             json={
@@ -1099,10 +1100,8 @@ def test_human_routes_preserve_clerk_role_and_server_resolved_tenant() -> None:
                 "expected_cadence_seconds": 60,
             },
         )
-        assert beacon_created.status_code == 201
-        assert beacon_created.headers["cache-control"] == "no-store"
-        assert beacon_created.json()["source_contract"] == "agent_beacon"
-        assert "tenant_id" not in beacon_created.json()
+        assert beacon_not_activated.status_code == 422
+        assert repository.enrollments == {}
         otlp_created = client.post(
             "/v1/runtime-evidence/enrollments",
             headers={"Authorization": "Bearer admin"},

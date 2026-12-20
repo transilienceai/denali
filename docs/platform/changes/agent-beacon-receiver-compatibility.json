@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "product": "denali",
+  "change": "no_external_change",
+  "reason": "Add the dark MESH-003 Agent Beacon compatibility layer: a metadata-only profile and package-local sender, deterministic archive normalization, forward-compatible persistence and read-only health presentation. This release deliberately adds no Agent Beacon enrollment writer, browser option, reachable source, shared Platform capability, provider grant or response authority; activation remains a separate reviewed release.",
+  "capabilities": [],
+  "contract_files": [],
+  "documentation_files": [],
+  "test_files": [],
+  "cli": {
+    "impact": "none",
+    "reason": "The package-local denali-agent-beacon-sender is a dormant sensor adapter, not a shared Transilience CLI verb, packaged public contract or new login scope; no server enrollment can activate it in this release."
+  },
+  "gateway": {
+    "impact": "none",
+    "reason": "No shared gateway route, REST adapter, MCP schema or authorization is added. Existing machine readers are only forward-compatible with a source identity that this release cannot create."
+  }
+}

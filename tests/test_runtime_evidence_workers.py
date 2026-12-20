@@ -6,6 +6,7 @@ import json
 import stat
 import struct
 import zipfile
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -192,6 +193,25 @@ def _agent_beacon_archive(
         prepared.archive.observed_started_at,
         prepared.archive.observed_ended_at,
     )
+
+
+def _rewrite_archive_member(
+    body: bytes,
+    member_name: str,
+    transform: Any,
+) -> bytes:
+    source = io.BytesIO(body)
+    output = io.BytesIO()
+    with zipfile.ZipFile(source) as current, zipfile.ZipFile(
+        output, "w", allowZip64=False
+    ) as rewritten:
+        for member in current.infolist():
+            payload = current.read(member)
+            rewritten.writestr(
+                member,
+                transform(payload) if member.filename == member_name else payload,
+            )
+    return output.getvalue()
 
 
 def _otlp_archive() -> bytes:
@@ -842,6 +862,88 @@ def test_agent_beacon_projection_reuses_durable_receipts_and_excludes_content(
     )
     assert "CANARY_AGENT_BEACON_CONTENT_MUST_NOT_PERSIST" not in repr(
         repository.activities
+    )
+
+
+@pytest.mark.parametrize("tamper", ["event", "manifest"])
+def test_agent_beacon_tampering_fails_before_any_publish(
+    tmp_path: Path,
+    tamper: str,
+) -> None:
+    body, started, ended = _agent_beacon_archive(tmp_path)
+
+    def inject_event(payload: bytes) -> bytes:
+        event = json.loads(payload)
+        event["tool"]["arguments"] = {"secret": "CANARY_MUST_NOT_PERSIST"}
+        return json.dumps(event, sort_keys=True, separators=(",", ":")).encode() + b"\n"
+
+    def contradict_manifest(payload: bytes) -> bytes:
+        manifest = json.loads(payload)
+        manifest["summary"]["mapped_record_count"] = 2
+        return json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+
+    body = _rewrite_archive_member(
+        body,
+        "events.jsonl" if tamper == "event" else "manifest.json",
+        inject_event if tamper == "event" else contradict_manifest,
+    )
+    repository = MemoryRepository(body, source_contract="agent_beacon")
+    repository.job["source_observed_started_at"] = started
+    repository.job["source_observed_ended_at"] = ended
+
+    assert run_durable_runtime_evidence_job(
+        repository,
+        MemoryObjectStore(body),
+        "job-1",
+    ) is None
+    assert repository.failures == [("normalization_failed", False)]
+    assert repository.inventory == repository.activities == repository.findings == []
+    assert "CANARY_MUST_NOT_PERSIST" not in repr(repository.failures)
+
+
+def test_agent_beacon_hosted_entity_attributes_use_a_closed_allowlist(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    body, started, ended = _agent_beacon_archive(tmp_path)
+    original_collect = worker_module._collect_evidence
+    canary = "CANARY_UNREVIEWED_ENTITY_ATTRIBUTE"
+
+    def collect_with_unreviewed_attribute(root: Path, job: dict[str, Any]):
+        normalized = original_collect(root, job)
+        activity = normalized.activity.activities[0]
+        entities = tuple(
+            replace(
+                entity,
+                attributes={**dict(entity.attributes), "unreviewed": canary},
+            )
+            for entity in activity.entities
+        )
+        return worker_module._NormalizedEvidence(
+            normalized.inventory,
+            replace(
+                normalized.activity,
+                activities=(replace(activity, entities=entities),),
+            ),
+            normalized.findings,
+        )
+
+    monkeypatch.setattr(worker_module, "_collect_evidence", collect_with_unreviewed_attribute)
+    repository = MemoryRepository(body, source_contract="agent_beacon")
+    repository.job["source_observed_started_at"] = started
+    repository.job["source_observed_ended_at"] = ended
+
+    assert run_durable_runtime_evidence_job(
+        repository,
+        MemoryObjectStore(body),
+        "job-1",
+    ) == "cleanup-1"
+    assert canary not in repr(repository.activities)
+    [activity] = repository.activities[0].activities
+    assert all(
+        set(entity.attributes)
+        <= {"collection_method", "enrollment_binding", "resource_type"}
+        for entity in activity.entities
     )
 
 
