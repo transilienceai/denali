@@ -19,6 +19,7 @@ from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
 )
 from opentelemetry.proto.trace.v1.trace_pb2 import Span, Status
 
+from denali.agent_beacon_sender import prepare_agent_beacon_archive
 from denali.api import runtime_evidence_worker as worker_module
 from denali.api.runtime_evidence import RuntimeEvidenceObjectIntegrityError
 from denali.api.runtime_evidence_worker import (
@@ -31,6 +32,7 @@ from denali.api.runtime_evidence_worker import (
 from denali.otlp_genai_bundle import build_otlp_genai_projection_bundle
 from denali.otlp_genai_decoder import decode_and_project_otlp_protobuf
 from denali.otlp_genai_profile import OTEL_GENAI_SCHEMA_URL
+from denali.runtime_evidence_sender import SenderStateStore
 from denali.store.repository import (
     RuntimeEvidenceClaimLost,
     RuntimeEvidenceObservationConflict,
@@ -118,6 +120,78 @@ def _runtime_sensor_archive(
         for name, body in files.items():
             archive.writestr(name, body)
     return output.getvalue()
+
+
+def _agent_beacon_archive(
+    tmp_path: Path,
+    *,
+    timestamp: str = "2026-12-19T18:00:01Z",
+    canary: str = "CANARY_AGENT_BEACON_CONTENT_MUST_NOT_PERSIST",
+) -> tuple[bytes, datetime, datetime]:
+    source = tmp_path / "agent-beacon.jsonl"
+    source.write_text(
+        json.dumps(
+            {
+                "timestamp": timestamp,
+                "sequence": 1,
+                "vendor": "beacon",
+                "product": "endpoint-agent",
+                "schema_version": "1.0",
+                "event": {
+                    "id": "eiger-beacon-event-1",
+                    "kind": "agent_runtime",
+                    "action": "mcp.tool_invoked",
+                    "category": "tool",
+                    "fidelity": "observed",
+                },
+                "severity": "high",
+                "endpoint": {
+                    "hostname": canary,
+                    "os": "linux",
+                    "agent_version": "1.3.61",
+                },
+                "user": {"name": canary},
+                "harness": {
+                    "name": "claude_code",
+                    "version": "2.1.0",
+                    "collection_method": "hook",
+                },
+                "session": {"id": "eiger-private-session", "working_directory": canary},
+                "tool": {"name": "crm.lookup", "arguments": {"secret": canary}},
+                "mcp": {
+                    "server": "salesforce",
+                    "tool": "crm.lookup",
+                    "method": {"name": "tools/call"},
+                    "resource": {"uri": canary},
+                },
+                "server": {"address": "api.salesforce.com", "port": 443},
+                "approval": {"required": True, "decision": "denied", "reason": canary},
+                "command": {"command": canary, "output": canary, "exit_code": 1},
+                "file": {"path": canary, "diff": canary, "operation": "read"},
+                "prompt": {"text": canary},
+                "message": canary,
+                "raw": {"secret": canary},
+                "gen_ai": {
+                    "provider": {"name": "anthropic"},
+                    "request": {"model": "claude-sonnet-4"},
+                    "input": {"messages": [{"content": canary}]},
+                    "output": {"messages": [{"content": canary}]},
+                    "tool": {"call": {"arguments": {"secret": canary}, "result": canary}},
+                },
+                "unknown_private_field": canary,
+            }
+        )
+        + "\n"
+    )
+    prepared = prepare_agent_beacon_archive(
+        source,
+        SenderStateStore(tmp_path / "agent-beacon-state"),
+    )
+    return (
+        prepared.archive.path.read_bytes(),
+        prepared.archive.observed_started_at,
+        prepared.archive.observed_ended_at,
+    )
 
 
 def _otlp_archive() -> bytes:
@@ -722,6 +796,53 @@ def test_otlp_projection_reuses_durable_normalization_and_privacy_boundaries() -
     )
     assert "CANARY_SECRET_DO_NOT_PERSIST" not in repr(repository.inventory)
     assert "CANARY_SECRET_DO_NOT_PERSIST" not in repr(repository.activities)
+
+
+def test_agent_beacon_projection_reuses_durable_receipts_and_excludes_content(
+    tmp_path: Path,
+) -> None:
+    body, started, ended = _agent_beacon_archive(tmp_path)
+    repository = MemoryRepository(body, source_contract="agent_beacon")
+    repository.job["source_observed_started_at"] = started
+    repository.job["source_observed_ended_at"] = ended
+
+    cleanup_id = run_durable_runtime_evidence_job(
+        repository,
+        MemoryObjectStore(body),
+        "job-1",
+    )
+
+    assert cleanup_id == "cleanup-1"
+    assert repository.result == {
+        "normalized_activities": 1,
+        "normalized_assets": 1,
+        "normalized_findings": 0,
+        "normalized_issues": 0,
+        "normalized_detections": 0,
+        "evaluation_state": "not_requested",
+        "coverage_state": "partial",
+    }
+    [asset] = repository.inventory[0].assets
+    assert asset.asset.natural_key == f"runtime-sensor:{SENSOR_ID}"
+    [activity] = repository.activities[0].activities
+    assert activity.title == "Agent Beacon harness activity"
+    assert activity.attributes["tool_name"] == "crm.lookup"
+    assert activity.attributes["destination_domain"] == "api.salesforce.com"
+    assert activity.evidence.locator == (
+        f"runtime-evidence://receipts/{RECEIPT_ID}/events.jsonl#line=1"
+    )
+    assert activity.evidence.payload["runtime_receipt"]["source_contract"] == (
+        "agent_beacon"
+    )
+    assert "CANARY_AGENT_BEACON_CONTENT_MUST_NOT_PERSIST" not in body.decode(
+        "latin-1"
+    )
+    assert "CANARY_AGENT_BEACON_CONTENT_MUST_NOT_PERSIST" not in repr(
+        repository.inventory
+    )
+    assert "CANARY_AGENT_BEACON_CONTENT_MUST_NOT_PERSIST" not in repr(
+        repository.activities
+    )
 
 
 def test_otlp_log_projection_reuses_durable_normalization() -> None:

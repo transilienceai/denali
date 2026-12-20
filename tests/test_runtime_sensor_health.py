@@ -96,6 +96,29 @@ def test_complete_health_keeps_source_pipeline_and_coverage_separate() -> None:
     assert item["otlp"]["record_count"] is None
 
 
+def test_agent_beacon_uses_common_health_contract_without_otlp_projection() -> None:
+    result = build_runtime_sensor_health(
+        {
+            "sensors": [
+                _row(
+                    source_contract="agent_beacon",
+                    display_name="Eiger Agent Beacon adapter",
+                )
+            ],
+            "enrollments": [],
+        },
+        as_of=NOW,
+    )
+
+    item = result["items"][0]
+    assert item["source_contract"] == "agent_beacon"
+    assert item["reporting_state"] == "fresh"
+    assert item["source_health_state"] == "healthy"
+    assert item["coverage_state"] == "complete"
+    assert item["otlp"]["applicable"] is False
+    assert item["otlp"]["projection_present"] is False
+
+
 def test_reasoner_gap_does_not_relabel_a_fresh_source_as_unhealthy() -> None:
     result = build_runtime_sensor_health(
         {

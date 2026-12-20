@@ -953,7 +953,13 @@ def _telemetry_gap(activity: DetectionActivity) -> bool:
 
 
 def _provider_class(provider: str | None) -> str:
-    if provider in {"aws_agentcore", "azure_foundry", "runtime_sensor", "openshell"}:
+    if provider in {
+        "agent_beacon",
+        "aws_agentcore",
+        "azure_foundry",
+        "runtime_sensor",
+        "openshell",
+    }:
         return str(provider)
     return "other"
 

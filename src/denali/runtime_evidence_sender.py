@@ -39,8 +39,12 @@ from denali.runtime_evidence_protocol import (
 
 STATE_VERSION = 1
 IDENTITY_VERSION = 1
-SOURCE_CONTRACTS = frozenset({"openshell", "runtime_sensor", "otlp_genai"})
-ARCHIVE_SOURCE_CONTRACTS = frozenset({"openshell", "runtime_sensor"})
+SOURCE_CONTRACTS = frozenset(
+    {"agent_beacon", "openshell", "runtime_sensor", "otlp_genai"}
+)
+ARCHIVE_SOURCE_CONTRACTS = frozenset(
+    {"agent_beacon", "openshell", "runtime_sensor"}
+)
 MAX_PENDING_LOSS_RANGES = 1_024
 MAX_CHECKPOINT_BYTES = 4 * 1024 * 1024
 MAX_CONTROL_RESPONSE_BYTES = 256 * 1024

@@ -20,6 +20,11 @@ from denali.api.runtime_evidence import (
     RuntimeEvidenceObjectIntegrityError,
     RuntimeEvidenceObjectStore,
 )
+from denali.connectors.agent_beacon import (
+    AgentBeaconConnector,
+    AgentBeaconEvidence,
+    AgentBeaconImportError,
+)
 from denali.connectors.openshell import (
     OpenShellConnector,
     OpenShellEvidence,
@@ -512,6 +517,7 @@ def _normalize_claimed_receipt(
         try:
             normalized = _collect_evidence(bundle, job)
         except (
+            AgentBeaconImportError,
             OpenShellImportError,
             OtlpGenAiImportError,
             RuntimeSensorImportError,
@@ -588,6 +594,17 @@ def _collect_evidence(bundle: Path, job: dict[str, Any]) -> _NormalizedEvidence:
         return _NormalizedEvidence(
             otlp_evidence.inventory,
             otlp_evidence.activity,
+            None,
+        )
+    if source_contract == "agent_beacon":
+        beacon_evidence: AgentBeaconEvidence = AgentBeaconConnector().collect(
+            bundle,
+            connection_id=connection_id,
+            run_id=run_id,
+        )
+        return _NormalizedEvidence(
+            beacon_evidence.inventory,
+            beacon_evidence.activity,
             None,
         )
     raise RuntimeEvidenceWorkerFailure("schema_unsupported")
@@ -750,6 +767,8 @@ def _validate_bundle_file_boundary(root: Path, source_contract: str) -> dict[str
         declared = [manifest.get("events")]
     elif source_contract == "otlp_genai":
         declared = [manifest.get("projection")]
+    elif source_contract == "agent_beacon":
+        declared = [manifest.get("events")]
     else:
         raise _ArchiveContractError("bundle source contract is unsupported")
     if any(not isinstance(value, str) for value in declared):
@@ -907,7 +926,12 @@ def _apply_hosted_privacy_profile(
     """Remove free-form sender content while preserving reviewed metadata and digests."""
 
     source_contract = str(job["source_contract"])
-    if source_contract not in {"openshell", "otlp_genai", "runtime_sensor"}:
+    if source_contract not in {
+        "agent_beacon",
+        "openshell",
+        "otlp_genai",
+        "runtime_sensor",
+    }:
         raise RuntimeEvidenceWorkerFailure("schema_unsupported")
     sensor_name = job.get("sensor_display_name")
 
@@ -939,7 +963,7 @@ def _apply_hosted_privacy_profile(
         attributes = dict(assertion.attributes)
         asset = assertion.asset
         assertion_evidence = assertion.evidence
-        if source_contract == "runtime_sensor":
+        if source_contract in {"agent_beacon", "runtime_sensor"}:
             attributes.pop("capture_source", None)
             attributes.pop("product_name", None)
             attributes.pop("product_version", None)
@@ -950,10 +974,32 @@ def _apply_hosted_privacy_profile(
                     assertion_evidence,
                     payload={
                         key: payload[key]
-                        for key in ("schema_version", "sha256")
+                        for key in (
+                            "manifest_sha256",
+                            "profile_schema",
+                            "schema_version",
+                            "sha256",
+                        )
                         if key in payload
                     },
                 )
+            if source_contract == "agent_beacon":
+                attributes = {
+                    key: value
+                    for key, value in attributes.items()
+                    if key
+                    in {
+                        "content_field_count",
+                        "content_policy",
+                        "mapped_record_count",
+                        "skipped_record_count",
+                        "unknown_field_count",
+                        "upstream_agent_versions",
+                        "upstream_harness_versions",
+                        "upstream_project",
+                        "upstream_schema_versions",
+                    }
+                }
             display_name = (
                 str(sensor_name)
                 if isinstance(sensor_name, str) and sensor_name.strip()
@@ -990,13 +1036,13 @@ def _apply_hosted_privacy_profile(
             relationship,
             source=(
                 canonical_sensor_ref
-                if source_contract == "runtime_sensor"
+                if source_contract in {"agent_beacon", "runtime_sensor"}
                 and relationship.source.kind is AssetKind.RUNTIME_SENSOR
                 else relationship.source
             ),
             target=(
                 canonical_sensor_ref
-                if source_contract == "runtime_sensor"
+                if source_contract in {"agent_beacon", "runtime_sensor"}
                 and relationship.target.kind is AssetKind.RUNTIME_SENSOR
                 else relationship.target
             ),
@@ -1037,32 +1083,71 @@ def _apply_hosted_privacy_profile(
         "otlp_signal",
         "otlp_unmapped_attribute_count",
     }
-    allowed_activity_attributes = (
-        otlp_activity_attributes
-        if source_contract == "otlp_genai"
-        else ocsf_activity_attributes
-    )
+    agent_beacon_activity_attributes = {
+        "approval_decision",
+        "approval_required",
+        "beacon_content_field_count",
+        "beacon_known_unmapped_fields",
+        "beacon_redacted_metadata_count",
+        "beacon_unknown_field_count",
+        "collection_method",
+        "command_exit_code",
+        "destination_domain",
+        "destination_port",
+        "event_action",
+        "event_category",
+        "event_fidelity",
+        "file_diff_bytes",
+        "file_diff_sha256",
+        "file_language",
+        "file_operation",
+        "harness_name",
+        "harness_version",
+        "input_tokens",
+        "mcp_method",
+        "mcp_server",
+        "model_name",
+        "model_provider",
+        "origin",
+        "output_tokens",
+        "policy_decision",
+        "policy_enforcement",
+        "severity",
+        "tool_name",
+    }
+    allowed_activity_attributes = {
+        "agent_beacon": agent_beacon_activity_attributes,
+        "openshell": ocsf_activity_attributes,
+        "otlp_genai": otlp_activity_attributes,
+        "runtime_sensor": ocsf_activity_attributes,
+    }[source_contract]
     for activity in normalized.activity.activities:
         payload = dict(activity.evidence.payload)
         record_digest = payload.get("record_sha256")
         if not isinstance(record_digest, str) or len(record_digest) != 64:
             raise RuntimeEvidenceWorkerFailure("privacy_boundary_violation")
-        payload_keys = (
-            (
+        if source_contract == "otlp_genai":
+            payload_keys = (
                 "convention",
                 "profile_schema",
                 "projection_sha256",
                 "record_sha256",
                 "signal",
             )
-            if source_contract == "otlp_genai"
-            else ("class_uid", "file_sha256", "record_sha256")
-        )
+        elif source_contract == "agent_beacon":
+            payload_keys = (
+                "file_sha256",
+                "profile_schema",
+                "record_sha256",
+                "upstream_schema_version",
+            )
+        else:
+            payload_keys = ("class_uid", "file_sha256", "record_sha256")
         safe_payload = {key: payload[key] for key in payload_keys if key in payload}
         safe_entities = []
         for entity in activity.entities:
             if (
-                source_contract == "runtime_sensor"
+                source_contract in {"agent_beacon", "runtime_sensor"}
                 and entity.asset is not None
                 and entity.asset.kind is AssetKind.RUNTIME_SENSOR
             ):
@@ -1091,7 +1176,7 @@ def _apply_hosted_privacy_profile(
                     external_uid=external_uid,
                     display_name=(
                         entity.display_name
-                        if source_contract == "otlp_genai"
+                        if source_contract in {"agent_beacon", "otlp_genai"}
                         else external_uid
                         if entity.role
                         in {ActivityEntityRole.RESOURCE, ActivityEntityRole.WORKLOAD}
@@ -1106,6 +1191,8 @@ def _apply_hosted_privacy_profile(
                 + activity.category.value.replace("_", " ")
                 + " activity"
             )
+        elif source_contract == "agent_beacon":
+            title = "Agent Beacon harness activity"
         else:
             title = f"{source_contract.replace('_', ' ').title()} OCSF activity {class_uid}"
         activity_records.append(
@@ -1195,12 +1282,13 @@ def _apply_hosted_privacy_profile(
             normalized.inventory,
             scope_key=(
                 canonical_sensor_scope
-                if source_contract in {"otlp_genai", "runtime_sensor"}
+                if source_contract in {"agent_beacon", "otlp_genai", "runtime_sensor"}
                 else normalized.inventory.scope_key
             ),
             coverage=coverage(
                 normalized.inventory.coverage,
-                bind_sensor_scope=source_contract in {"otlp_genai", "runtime_sensor"},
+                bind_sensor_scope=source_contract
+                in {"agent_beacon", "otlp_genai", "runtime_sensor"},
             ),
             assets=tuple(inventory_assets),
             relationships=inventory_relationships,
@@ -1209,12 +1297,13 @@ def _apply_hosted_privacy_profile(
             normalized.activity,
             scope_key=(
                 canonical_sensor_scope
-                if source_contract in {"otlp_genai", "runtime_sensor"}
+                if source_contract in {"agent_beacon", "otlp_genai", "runtime_sensor"}
                 else normalized.activity.scope_key
             ),
             coverage=coverage(
                 normalized.activity.coverage,
-                bind_sensor_scope=source_contract in {"otlp_genai", "runtime_sensor"},
+                bind_sensor_scope=source_contract
+                in {"agent_beacon", "otlp_genai", "runtime_sensor"},
             ),
             activities=tuple(activity_records),
         ),

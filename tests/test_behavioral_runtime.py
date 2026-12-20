@@ -357,6 +357,32 @@ def test_sensor_event_correlates_to_exact_asset_window_without_raw_identity() ->
     assert "sensor-only.example.invalid" not in json.dumps(reasoner.inputs[0])
 
 
+def test_agent_beacon_is_an_explicit_behavioral_provider_class() -> None:
+    now = datetime(2026, 12, 18, 18, tzinfo=UTC)
+    original = _attack_snapshot(now)
+    beacon = replace(
+        _activity(
+            8,
+            occurred_at=now - timedelta(seconds=30),
+            category="tool_invocation",
+            outcome="unknown",
+        ),
+        provider="agent_beacon",
+    )
+    reasoner = FixedReasoner(ReasonerVerdict.SUSPICIOUS)
+
+    evaluate_behavioral_snapshot(
+        DetectionSnapshot(activities=original.activities + (beacon,), assets=original.assets),
+        reasoner,
+        now=now,
+    )
+
+    provider_classes = {
+        item["provider_class"] for item in reasoner.inputs[0]["activities"]
+    }
+    assert "agent_beacon" in provider_classes
+
+
 def test_novelty_without_a_baseline_cannot_become_a_candidate_by_itself() -> None:
     now = datetime(2026, 12, 18, 18, tzinfo=UTC)
     first = _activity(

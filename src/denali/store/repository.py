@@ -112,6 +112,7 @@ _RUNTIME_EVIDENCE_SCHEMA_VERSION_PATTERN = re.compile(
     r"^[a-z0-9][a-z0-9._-]{0,63}$"
 )
 _RUNTIME_EVIDENCE_SCHEMA_VERSIONS = {
+    "agent_beacon": {"1": "1"},
     "openshell": {"1": "1"},
     "otlp_genai": {"1": "1"},
     "runtime_sensor": {"1": "1"},
