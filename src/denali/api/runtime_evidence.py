@@ -355,7 +355,9 @@ class _StrictModel(BaseModel):
 
 class EnrollmentCreate(_StrictModel):
     display_name: str = Field(min_length=1, max_length=120)
-    source_contract: Literal["openshell", "runtime_sensor", "otlp_genai"]
+    source_contract: Literal[
+        "agent_beacon", "openshell", "runtime_sensor", "otlp_genai"
+    ]
     expected_cadence_seconds: int = Field(strict=True, ge=10, le=86_400)
     workload_asset_id: UUID | None = None
     expires_in_seconds: int = Field(
@@ -376,7 +378,7 @@ class PublicKeyBody(_StrictModel):
 
 
 class UploadIntentBody(_StrictModel):
-    source_contract: Literal["openshell", "runtime_sensor"]
+    source_contract: Literal["agent_beacon", "openshell", "runtime_sensor"]
     schema_version: Literal["1"]
     content_type: Literal["application/zip"]
     expected_bytes: int = Field(strict=True, ge=1, le=MAX_ARCHIVE_BYTES)
@@ -402,7 +404,9 @@ class UploadCompletionBody(UploadIntentBody):
 
 
 class LossReceiptBody(_StrictModel):
-    source_contract: Literal["openshell", "runtime_sensor", "otlp_genai"]
+    source_contract: Literal[
+        "agent_beacon", "openshell", "runtime_sensor", "otlp_genai"
+    ]
     schema_version: Literal["1"]
     sequence_start: int = Field(strict=True, ge=1, le=9_223_372_036_854_775_806)
     sequence_end: int = Field(strict=True, ge=1, le=9_223_372_036_854_775_806)

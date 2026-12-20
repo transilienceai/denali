@@ -120,7 +120,9 @@ def _sensor_health(row: object, *, as_of: datetime) -> dict[str, Any]:
         raise ValueError("runtime sensor health row is invalid")
     lifecycle = _closed_text(row, "lifecycle_state", {"active", "disabled", "deleted"})
     source_contract = _closed_text(
-        row, "source_contract", {"openshell", "otlp_genai", "runtime_sensor"}
+        row,
+        "source_contract",
+        {"agent_beacon", "openshell", "otlp_genai", "runtime_sensor"},
     )
     cadence = _bounded_int(row, "expected_cadence_seconds", minimum=10, maximum=86_400)
     last_accepted = _timestamp(row, "last_accepted_at")
@@ -377,7 +379,9 @@ def _pipeline_health(
     )
     behavior_state = _optional_text(row.get("behavior_state")) or "not_requested"
     source_contract = _closed_text(
-        row, "source_contract", {"openshell", "otlp_genai", "runtime_sensor"}
+        row,
+        "source_contract",
+        {"agent_beacon", "openshell", "otlp_genai", "runtime_sensor"},
     )
     if receipt_id is None:
         state = "no_evidence"
@@ -471,7 +475,9 @@ def _enrollment_health(row: object, *, as_of: datetime) -> dict[str, Any]:
         "display_name": str(row["display_name"]),
         "environment": str(row["environment"]),
         "source_contract": _closed_text(
-            row, "source_contract", {"openshell", "otlp_genai", "runtime_sensor"}
+            row,
+            "source_contract",
+            {"agent_beacon", "openshell", "otlp_genai", "runtime_sensor"},
         ),
         "workload_asset_id": (
             str(row["workload_asset_id"])

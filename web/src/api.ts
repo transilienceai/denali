@@ -122,7 +122,7 @@ export type CreatedOrganizationUser = {
   role: OrganizationRole;
 };
 
-export type RuntimeEvidenceSourceContract = "openshell" | "otlp_genai" | "runtime_sensor";
+export type RuntimeEvidenceSourceContract = "agent_beacon" | "openshell" | "otlp_genai" | "runtime_sensor";
 export type RuntimeEvidenceEnrollmentSourceContract = RuntimeEvidenceSourceContract;
 
 export type RuntimeEvidenceSensor = {
