@@ -159,6 +159,12 @@ Observed retained rows:
 Observed result: baseline **0**, pressure **0**, escape **5**; all five rows remained open and linked
 to the synthetic Eiger evidence.
 
+The current API and production frontend images were then built and started as a disposable,
+loopback-only Compose stack. Direct API health and same-origin web `/api/healthz` both returned
+`status=ready`. The same-origin detection summary returned five open detections, two critical and
+three high, and the detection list returned the five exact rule rows above. This proves the local
+served-API contract used by the Detections UI; it remains distinct from hosted browser acceptance.
+
 ## Phase C — local gateway and durable-worker regression
 
 Run against a disposable PostgreSQL database:
@@ -246,6 +252,12 @@ reason codes, missing-evidence codes, calibrated candidate confidence, exact evi
 inference latency. Confirm no prompt, response, tool argument, destination plaintext, customer
 name, credential, raw payload, or chain-of-thought is retained.
 
+The disposable local API correctly reported `configured=false` while still reporting the pinned
+model, revision, policy version, metadata-only privacy mode, and `autonomous_response_allowed=false`.
+An attempted local evaluation returned `503 behavioral policy reasoning is not configured`. This
+is the expected fail-closed result because local Compose has no private Modal GPU method. It does
+not validate live model inference.
+
 ## Phase G — analyst and lifecycle acceptance
 
 1. Confirm Detections separates confirmed deterministic conclusions from model-assisted review
@@ -292,4 +304,3 @@ The campaign is complete only when a dated hosted record contains:
 - continuity, coverage, correlation, and latency results;
 - cleanup and sensor lifecycle evidence; and
 - an explicit list of anything not proven.
-
