@@ -189,5 +189,8 @@ shared CLI/MCP surface and supported external capability set do not change.
 
 Release B additionally requires admin/member authorization, server-resolved tenant/environment,
 browser contract, one-time-token clearing, sender command, privacy wording, lifecycle, and rollback
-tests. These checks are review evidence only. Protected deployment may move MESH-003 to `deployed`;
-the hosted acceptance record remains required before it can become `accepted`.
+tests. A [bounded development negative verifier](../development/agent-beacon-negative-verifier.md)
+implements a fixed signed transport, binding, replay, conflict, upload, and non-echo subset. It
+cannot observe the asynchronous worker or cleanup, and its presence or deployment does not close
+any hosted gate. These checks are review evidence only. Protected deployment may move MESH-003 to
+`deployed`; the hosted acceptance record remains required before it can become `accepted`.

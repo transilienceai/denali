@@ -141,6 +141,12 @@ backoff and deterministic jitter, and retains permanent failures as blocked. An 
 means a durable receipt and job exist; it does not mean normalization, evaluation, or safety is
 complete.
 
+The [bounded development negative verifier](agent-beacon-negative-verifier.md) is a separate,
+one-shot harness for a fixed signed transport, binding, replay, conflict, upload, and response
+non-echo subset. It is not part of this sender, and cannot observe asynchronous worker rejection
+or object cleanup. Its evidence therefore records
+`worker_observed: false`, `cleanup_observed: false`, and `acceptance_claim: none`.
+
 Record source intervals for which no JSONL export could be published:
 
 ```bash
@@ -169,7 +175,8 @@ Release B activates the administrator-only enrollment writer and browser option 
 reviewed change, then deploys the exact merged revision through the protected workflow. The source
 is accepted only after the positive and negative hosted matrix in ADR 0048 passes against an
 isolated Eiger source. A package entrypoint, successful local projection, durable unit test,
-healthy badge, preview, activation deploy, or one uploaded archive is not acceptance.
+healthy badge, preview, activation deploy, one uploaded archive, or a passing development verifier
+is not acceptance.
 
 To roll back an activated source, first close and hide new enrollment, disable or revoke existing
 Agent Beacon sensors, stop senders, let accepted jobs and object cleanup converge, and verify
