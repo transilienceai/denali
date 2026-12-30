@@ -29,10 +29,10 @@
 @keyframes breathe { from { opacity: .58; } to { opacity: 1; } }
 
 @media (prefers-reduced-motion: reduce) {
-  :is(.app-shell, .auth-shell, .drawer-layer),
-  :is(.app-shell, .auth-shell, .drawer-layer) *,
-  :is(.app-shell, .auth-shell, .drawer-layer) *::before,
-  :is(.app-shell, .auth-shell, .drawer-layer) *::after {
+  :is(.app-shell, .auth-shell, .signed-out, .drawer-layer),
+  :is(.app-shell, .auth-shell, .signed-out, .drawer-layer) *,
+  :is(.app-shell, .auth-shell, .signed-out, .drawer-layer) *::before,
+  :is(.app-shell, .auth-shell, .signed-out, .drawer-layer) *::after {
     animation: none !important;
     transition: none !important;
     scroll-behavior: auto !important;
