@@ -66,15 +66,15 @@ function Step({ state, actions }: { state: PanelState; actions: PanelActions }) 
   switch (state.step) {
     case "sign-in":
       return <>
-        <Heading title="Sign in">Denali is invite-only. Use the account your organization invited.</Heading>
+        <Heading title="Sign in to Denali"><span className="signed-out-wide">It&apos;s invite-only. </span>Use the account your organization invited.</Heading>
         {state.unavailable ? <>
           <Problem>Sign-in didn&apos;t load. Check your connection and reload the page.</Problem>
           <Action onClick={actions.reload}>Reload</Action>
         </> : <>
           {state.notice && <Problem>{state.notice}</Problem>}
-          <div className="signed-out-actions">
-            <Action icon="google-workspace" working={state.busy === "google"} disabled={Boolean(state.busy)} onClick={() => actions.continueWith("google")}>Continue with Google</Action>
-            <Action icon="microsoft" working={state.busy === "microsoft"} disabled={Boolean(state.busy)} onClick={() => actions.continueWith("microsoft")}>Continue with Microsoft</Action>
+          <div className="signed-out-actions signed-out-providers">
+            <Action icon="google-workspace" working={state.busy === "google"} disabled={Boolean(state.busy)} onClick={() => actions.continueWith("google")}><With provider="Google" /></Action>
+            <Action icon="microsoft" working={state.busy === "microsoft"} disabled={Boolean(state.busy)} onClick={() => actions.continueWith("microsoft")}><With provider="Microsoft" /></Action>
           </div>
           <div className="signed-out-or">or</div>
           <Form onSubmit={actions.sendCode}>
@@ -166,7 +166,7 @@ function OtherWay({ state, actions }: { state: PanelState; actions: PanelActions
   const toRequest = ["Request access", actions.openRequest] as const;
   const toSignIn = ["Sign in", actions.openSignIn] as const;
   const way = {
-    "sign-in": ["No invitation yet?", ...toRequest],
+    "sign-in": ["No invitation yet?", ...toRequest, "Every request is reviewed."],
     code: ["Wrong email?", "Change email", actions.openSignIn],
     "no-account": ["Invited under another email?", ...toSignIn],
     request: ["Already invited?", ...toSignIn],
@@ -174,11 +174,14 @@ function OtherWay({ state, actions }: { state: PanelState; actions: PanelActions
     "link-failed": ["No invitation yet?", ...toRequest],
     returning: null,
     invitation: null,
-  } satisfies Record<PanelState["step"], readonly [string, string, () => void] | null>;
-  const shown = way[state.step];
+  } satisfies Record<PanelState["step"], readonly [question: string, action: string, onClick: () => void, note?: string] | null>;
+  const shown: readonly [string, string, () => void, string?] | null = way[state.step];
   if (!shown) return null;
-  const [question, action, onClick] = shown;
-  return <div className="signed-out-other"><div><p>{question}</p><button type="button" className="signed-out-button" onClick={onClick}>{action}</button></div></div>;
+  const [question, action, onClick, note] = shown;
+  return <div className="signed-out-other">
+    <div><p>{question}</p>{note && <small className="signed-out-wide">{note}</small>}</div>
+    <button type="button" className="signed-out-button" onClick={onClick}>{action}</button>
+  </div>;
 }
 
 function Heading({ title, children }: { title: string; children?: ReactNode }) {
@@ -229,6 +232,9 @@ function Action({ primary, working, icon, children, ...button }: ComponentProps<
     {working ? <LoaderCircle className="spin" aria-hidden /> : icon && <img src={`/provider-icons/${icon}.svg`} alt="" />}{children}
   </button>;
 }
+
+/** A phone has two of these side by side, and shows only the name. */
+const With = ({ provider }: { provider: string }) => <span><span className="signed-out-with">Continue with </span>{provider}</span>;
 
 /** Clerk puts its bot check here whenever it creates an account. It can ask the person to act, so it is visible. */
 const SecurityCheck = () => <div id="clerk-captcha" className="signed-out-security-check" />;

@@ -1,0 +1,292 @@
+/* The purple side of the signed-out page: one large picture at a time, and a row of icons. On a
+   phone it is a band above the form. It is made like the one of BrandMonitor. The purple looks
+   the same in both themes, so it uses base colors. */
+
+/* A container, so that the purple sizes what stands on it, and not the window. The script only
+   says which picture is shown (--now), where the pointer is on the row of icons (--pointer),
+   how far aside the row stays for it (--aside), and how it was when the pointer came: where
+   the wave was (--from), and how much further aside the row was (--over). */
+.finds {
+  --now: 0;
+  --turn: 0;
+  --pointer: 0;
+  --aside: 0;
+  --from: 0;
+  --over: 0;
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  container-type: size;
+  isolation: isolate;
+  background: var(--color-base-purple-700);
+  color: var(--color-base-foundations-white);
+}
+.finds p { color: inherit; }
+.finds .finds-headline { font-weight: var(--font-weight-semibold); line-height: 1.16; letter-spacing: -.03em; }
+.finds-headline span {
+  display: inline-block;
+  margin: .08em 0 .1em;
+  padding: 0 .22em .04em;
+  border-radius: .2em;
+  background: var(--color-base-foundations-white);
+  color: var(--color-base-purple-700);
+}
+.finds-list { margin: 0; padding: 0; list-style: none; }
+/* 0 for the one that is shown, -1 for those before it, 1 for those after it. */
+.finds-list li { --away: clamp(-1, var(--turn) - var(--now), 1); }
+.finds-list li > * { opacity: calc(1 - var(--away) * var(--away)); }
+.finds-picture {
+  display: block;
+  max-width: none;
+  height: auto;
+  transform:
+    translate(calc(var(--away) * 10%), calc(var(--away) * 7%))
+    rotate(calc(var(--away) * 6deg))
+    scale(calc(1 - .12 * var(--away) * var(--away)));
+}
+.finds-name, .finds-sentence { transform: translateY(calc(var(--away) * 14px)); }
+
+/* ---- Beside the form: the headline, a large picture with its words, and the row of icons ---- */
+
+@media (width > 900px) and (height > 480px) {
+  .finds {
+    --every: 4s;
+    /* Half the row is 6 icons. The wave can push its end out by .81 of one, and --shift by as much. */
+    --icon: min((50cqw - 18px) / 7.62, 8.4cqh, 68px);
+    --text: clamp(.625rem, var(--icon) * .235, .875rem); /* The size of the words below an icon. */
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    margin: var(--spacing-sm);
+    border-radius: var(--border-radius-lg);
+    background: radial-gradient(70% 46% at 50% 44%, var(--color-base-purple-600), transparent) var(--color-base-purple-700);
+    text-align: center;
+  }
+  .finds .signed-out-brand, .finds-cut { display: none; }
+  .finds .finds-headline { margin-top: 5.2cqh; font-size: min(6.9cqw, 6.8cqh); }
+  .finds-list {
+    position: relative;
+    flex: 1;
+    align-self: stretch;
+    min-height: 0;
+    margin: 0 5cqw calc(var(--icon) * .98 + 10px); /* Room for the largest icon while it hops. */
+  }
+  .finds-list li { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; }
+  .finds-picture {
+    flex: 1;
+    width: auto;
+    min-height: 0;
+    max-width: 100cqw;
+    margin: -1.8cqh 0 -4cqh; /* The pictures are clear around the edges. */
+    object-fit: contain;
+  }
+  .finds .finds-name { font-size: min(4.1cqw, 4.1cqh, 2.375rem); font-weight: var(--font-weight-semibold); line-height: 1.3; letter-spacing: -.02em; }
+  .finds .finds-sentence { color: var(--color-base-purple-100); font-size: clamp(.875rem, 2.1cqw, 1.1875rem); line-height: 1.5; }
+
+  /* The row behaves like the Dock on a Mac: a wave makes the icons larger and pushes the
+     others aside. It goes from one icon to the next by itself, or to the pointer. Places on
+     the row are counted in icons. An edge moves by the area under the wave between it and
+     the wave's middle, so no icon ever covers another. */
+  .finds-dock {
+    --wave: calc(var(--now) + .5); /* Where its middle is. */
+    --swell: 0; /* How much larger an icon gets there. */
+    --reach: 2.7; /* How far it goes to each side. */
+    --shift: 0; /* How far the whole row is aside. */
+    --there: 0; /* From 0 to 1 while the wave goes to the pointer. */
+    --lines: 2; /* Of the words below an icon. */
+    --below: calc(var(--text) * 1.2 * var(--lines) + 10px); /* The room for them. */
+    --beside: 10px; /* The room at the ends of the shelf. */
+    position: relative;
+    display: flex;
+    margin-bottom: calc(2.2cqh + var(--below));
+    touch-action: pan-y pinch-zoom; /* A finger can go along the row. */
+  }
+  /* Whatever the wave does to the icon under the pointer, the row makes up for it. */
+  .is-pointing .finds-dock {
+    --there: 1;
+    --wave: calc(var(--from) + var(--there) * (var(--pointer) - var(--from)));
+    --p: clamp(-1, (var(--pointer) - var(--wave)) / var(--reach), 1);
+    --shift: calc(var(--aside) + (1 - var(--there)) * var(--over) - var(--swell) * var(--reach) / 2 * (var(--p) + sin(var(--p) * 180deg) / 3.1416));
+  }
+  .finds-shelf, .finds-icon {
+    --a: clamp(-1, (var(--start) - var(--wave)) / var(--reach), 1);
+    --b: clamp(-1, (var(--end) - var(--wave)) / var(--reach), 1);
+    --left: calc(var(--shift) + var(--swell) * var(--reach) / 2 * (var(--a) + sin(var(--a) * 180deg) / 3.1416));
+    --right: calc(var(--shift) + var(--swell) * var(--reach) / 2 * (var(--b) + sin(var(--b) * 180deg) / 3.1416));
+  }
+  .finds-shelf {
+    --start: 0;
+    --end: 12;
+    position: absolute;
+    inset: -7px calc(var(--right) * var(--icon) * -1 - var(--beside)) calc(var(--below) * -1) calc(var(--left) * var(--icon) - var(--beside));
+    border-radius: var(--border-radius-lg);
+    background: color-mix(in srgb, var(--color-base-foundations-white) 15%, transparent);
+    box-shadow:
+      inset 0 0 0 1px color-mix(in srgb, var(--color-base-foundations-white) 20%, transparent),
+      0 14px 40px color-mix(in srgb, var(--color-base-purple-900) 40%, transparent);
+  }
+  .finds-icon {
+    --start: var(--turn);
+    --end: calc(var(--turn) + 1);
+    --move: calc((var(--left) + var(--right)) / 2);
+    --grow: calc(1 + var(--right) - var(--left));
+    --extra: 1;
+    position: relative;
+    width: var(--icon);
+    height: var(--icon);
+    transform: translateX(calc(var(--move) * var(--icon)));
+    cursor: pointer;
+  }
+  .finds-icon.is-current { --extra: 1.11; } /* As much as fits into its own place. */
+  /* It takes the pointer: all of an icon can be clicked, also the gap between two tiles and the words. */
+  .finds-icon input {
+    position: absolute;
+    bottom: calc(var(--below) * -1);
+    left: calc((1 - var(--grow)) * var(--icon) / 2);
+    width: calc(var(--grow) * var(--icon));
+    height: calc(var(--grow) * var(--icon) + var(--below));
+    margin: 0;
+    opacity: 0;
+    cursor: inherit;
+  }
+  .finds-tile {
+    position: absolute;
+    inset: 5%;
+    transform: scale(calc(var(--grow) * var(--extra)));
+    transform-origin: 50% 100%;
+    border-radius: 24%;
+    background:
+      url("./signInPictures/dock.avif") calc(var(--turn) * 100% / 11) 0 / 1200% 100%,
+      linear-gradient(var(--color-base-foundations-white), var(--color-base-purple-100));
+    box-shadow: 0 3px 8px color-mix(in srgb, var(--color-base-purple-900) 35%, transparent);
+    pointer-events: none;
+  }
+  .has-ring:focus-within .is-current { --extra: 1; } /* The ring takes that room, also the one of the icon beside it. */
+  .has-ring input:focus + .finds-tile { outline: 2px solid var(--color-base-foundations-white); outline-offset: 1px; }
+  .finds-short {
+    position: absolute;
+    top: calc(100% + 2px);
+    left: 50%;
+    width: min-content; /* Each word on a line of its own. */
+    color: var(--color-base-purple-100);
+    font-size: var(--text);
+    font-weight: var(--font-weight-medium);
+    line-height: 1.2;
+    text-align: center;
+    transform: translateX(-50%);
+    pointer-events: none;
+  }
+  .is-current .finds-short { color: var(--color-base-foundations-white); font-weight: var(--font-weight-semibold); }
+  /* In high contrast each text gets a ground of its own, which would cover the ones beside it.
+     And Firefox leaves out the icons, because there is a gradient below them. */
+  @media (forced-colors: active) {
+    .finds-tile, .finds-short { forced-color-adjust: none; }
+    .has-ring input:focus + .finds-tile { outline-color: CanvasText; }
+    .finds-icon .finds-short { color: CanvasText; }
+  }
+  /* Twelve texts would be too small to read here. The one that is left has room for a line. */
+  @container (width < 660px) {
+    .finds-dock {
+      --text: .6875rem;
+      --lines: 1;
+      --beside: 17px; /* The first and the last text are wider than their icons. */
+    }
+    .finds-short { white-space: nowrap; }
+    .finds-icon:not(.is-current) .finds-short { opacity: 0; }
+  }
+}
+
+/* ---- Above the form: a band that takes the height the form leaves, and shows what fits ----
+   What it doesn't show is still read out. */
+
+@media (width <= 900px), (height <= 480px) {
+  .finds {
+    --every: 3s;
+    --edge: max(24px, 50cqw - 220px);
+    flex: 1 0 60px;
+  }
+  .finds .signed-out-brand { position: absolute; z-index: 1; top: 16px; left: var(--edge); }
+  .finds .finds-headline {
+    position: absolute;
+    z-index: 1; /* Above the pictures. */
+    inset: 44px var(--edge) 38px;
+    display: grid;
+    align-content: center;
+    justify-items: start;
+    font-size: min(7.4cqw, clamp(1.4375rem, 10cqh, 2.25rem));
+  }
+  .finds-headline br { display: none; }
+  .finds-list, .finds-picture, .finds-name, .finds-sentence { position: absolute; }
+  .finds-list { inset: 0; }
+  .finds-picture {
+    --size: min(58cqw, 108cqh, 330px);
+    top: 4cqh;
+    right: max(-14px, 50cqw - 294px);
+    bottom: 0;
+    width: var(--size);
+    height: var(--size);
+    margin-block: auto;
+  }
+  .finds .finds-name { bottom: 16px; left: var(--edge); font-size: .875rem; font-weight: var(--font-weight-medium); line-height: 1.43; white-space: nowrap; }
+  .finds-sentence { clip-path: inset(50%); }
+  .finds-dock { display: none; }
+  @container (height >= 330px) {
+    .finds .finds-headline {
+      inset-block-start: calc(44px + 4.6cqh);
+      align-content: start;
+      font-size: min(8cqw, 2.5rem, max(1.875rem, 6.4cqh));
+    }
+    .finds-picture {
+      --size: min(86cqw, 63cqh, 91cqh - 125px); /* What the headline leaves. */
+      inset: auto 0 4.2cqh;
+      margin: 0 auto;
+    }
+  }
+  @container (height <= 195px) {
+    .finds .finds-headline { clip-path: inset(50%); }
+    .finds-picture { --size: min(50cqw, 96cqh); top: -12cqh; }
+  }
+  @container (height < 100px) {
+    .finds-list { clip-path: inset(50%); }
+  }
+}
+
+/* ---- Movement ---- */
+
+@property --wave { syntax: "<number>"; inherits: true; initial-value: .5; }
+@property --shift { syntax: "<number>"; inherits: true; initial-value: 0; }
+@property --there { syntax: "<number>"; inherits: true; initial-value: 0; }
+@property --extra { syntax: "<number>"; inherits: true; initial-value: 1; }
+/* Nothing to see: at the end of each round the script shows the next one. */
+@keyframes finds-round { to { opacity: 1; } }
+@keyframes finds-float { from { translate: 0 .35cqh; } to { translate: 0 -.55cqh; } }
+/* As an app does when it opens. */
+@keyframes finds-hop {
+  0%, 46%, 78%, 100% { translate: 0; animation-timing-function: cubic-bezier(.2, .6, .4, 1); }
+  23% { translate: 0 -38%; animation-timing-function: cubic-bezier(.6, 0, .8, .4); }
+  62% { translate: 0 -14%; animation-timing-function: cubic-bezier(.6, 0, .8, .4); }
+  89% { translate: 0 -4%; animation-timing-function: cubic-bezier(.6, 0, .8, .4); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .is-turning .finds-list { animation: finds-round var(--every) infinite; }
+  /* Nothing moves by itself while someone uses the form or the row of icons. */
+  .signed-out:focus-within .finds-list,
+  .is-pointing .finds-list { animation: none; }
+  .finds-picture { transition: opacity .55s ease, transform .8s cubic-bezier(.2, .8, .2, 1); }
+  /* The old words are almost gone when the new ones come: only those have a delay. */
+  .finds-name, .finds-sentence {
+    transition: opacity .2s ease, transform .6s cubic-bezier(.2, .8, .2, 1);
+    transition-delay: calc((1 - var(--away) * var(--away)) * .15s);
+  }
+  .finds-dock { --swell: .6; transition: .8s cubic-bezier(.3, .8, .3, 1); transition-property: --wave, --shift; }
+  .is-pointing .finds-dock { transition: --there .25s ease-out; } /* From there on the wave follows at once. */
+  .finds-icon { transition: --extra .3s ease; }
+  .finds-short { transition: color .3s ease, opacity .15s ease; }
+  .is-current .finds-short { transition-delay: 0s, .15s; } /* In a narrow window there is no room for the old words and the new ones. */
+  .finds-tile.is-hopping { animation: finds-hop 1s .12s; }
+}
+@media (width > 900px) and (height > 480px) and (prefers-reduced-motion: no-preference) {
+  .finds-picture { animation: finds-float 3.5s ease-in-out infinite alternate; }
+  .signed-out:focus-within .finds-picture { animation-play-state: paused; }
+}
