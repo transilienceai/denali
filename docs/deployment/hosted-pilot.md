@@ -82,6 +82,15 @@ the core Secret needs:
 - `DENALI_DSN`, `DENALI_MIGRATION_DSN`, and `DENALI_WEB_URL`;
 - `CLERK_SECRET_KEY` and `CLERK_AUTHORIZED_PARTIES`;
 
+For **Request access** on the signed-out page, production also needs `DENALI_CONTACT_SERVICE_URL` (the
+full `https://….modal.run` address of the contact service's `contact_us` endpoint) and a Modal proxy
+token that may call it, as `DENALI_CONTACT_SERVICE_PROXY_KEY` and `DENALI_CONTACT_SERVICE_PROXY_SECRET`.
+Create that token for Denali instead of reusing another product's. Without all three, the page
+still works and a request answers `503`. After setting them, send one real request from the page and
+confirm that it arrives in Slack. Then check the limit: a fourth request from the same network within
+30 minutes is refused, and one from another network still works. If the second is refused too, Modal is
+not passing on the visitor's address and everyone shares one allowance.
+
 Provider credentials remain in one separate, environment-local Modal Secret. Set
 `DENALI_MODAL_PROVIDER_SECRET_NAME` in the deploy shell to mount it alongside the core Secret.
 The provider Secret is applied after the core Secret, so it must not duplicate core keys.

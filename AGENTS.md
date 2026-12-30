@@ -47,7 +47,8 @@ changing or diagnosing the shared Clerk, Vercel, Modal, or Neon development envi
   FastAPI routes using the server-resolved active Organization. Never accept an Organization ID
   for these operations from the browser. Bulk invitations must remain bounded and return
   per-address outcomes without logging addresses.
-- The root redirect, `/healthz`, API documentation, and documented provider callbacks are the
+- The root redirect, `/healthz`, API documentation, `POST /v1/access-requests` (the signed-out
+  page's invitation request, which touches no tenant data), and documented provider callbacks are the
   intentional public routes. New `/v1/*` routes require verified Clerk authentication and an
   active Organization by default unless a reviewed callback protocol supplies equivalent
   one-time authorization.

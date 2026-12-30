@@ -1,8 +1,6 @@
 import {
   ClerkProvider,
   OrganizationSwitcher,
-  Show,
-  SignIn,
   UserButton,
   useAuth,
 } from "@clerk/react";
@@ -16,6 +14,7 @@ import { api, configureApiTokenProvider, type DenaliContext } from "./api";
 import { clerkForceRedirect } from "./clerkRedirects";
 import { deploymentModeFromHealth, workspaceInitializationIssue, type DeploymentMode, type WorkspaceInitializationIssue } from "./deploymentStatus";
 import ProfilePage from "./ProfilePage";
+import SignInGate from "./SignInGate";
 import WorkspaceChooser from "./WorkspaceChooser";
 import { posthogConfig } from "./posthog";
 import { LoadingStatus } from "./LoadingState";
@@ -123,8 +122,7 @@ const application = publishableKey ? (
       colorBorder: "var(--color-role-border-subtle)",
     } }}
   >
-    <Show when="signed-out"><div className="auth-shell"><SignIn /></div></Show>
-    <Show when="signed-in"><HostedDenali /></Show>
+    <SignInGate><HostedDenali /></SignInGate>
   </ClerkProvider>
 ) : <App canWrite />;
 

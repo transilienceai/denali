@@ -11,3 +11,6 @@ application; the browser does not request them from Iconify.
 - The Microsoft Entra ID SVG data was fetched from Iconify's selfh.st collection, provided by
   [selfh.st/icons](https://github.com/selfhst/icons) under
   [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+- `microsoft.svg` draws the four squares of the Microsoft symbol for the "Continue with Microsoft"
+  button. It and the Google symbol identify those sign-in providers and remain the property of
+  their owners.
