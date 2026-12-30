@@ -1,3 +1,4 @@
+import { sendAccessRequest } from "./accessRequest.ts";
 import type {
   Asset,
   AssetDetail,
@@ -534,6 +535,8 @@ async function requestBlob(path: string): Promise<Blob> {
 }
 
 export const api = {
+  // The only call without a session: nobody is signed in when they ask for one.
+  requestAccess: sendAccessRequest,
   // Same product-owned service as MCP/CLI; no gateway/provider credentials in the browser.
   previewResourceWrite: (input: {
     finding_id: string; grant_id: string; expected_organization_id: string;

@@ -52,6 +52,7 @@ api = [
   "clerk-backend-api>=7,<8",
   "cryptography>=43",
   "fastapi>=0.115",
+  "idna>=3.4",
   "opentelemetry-proto==1.46.2",
   "protobuf>=6.33.6,<7",
   "uvicorn[standard]>=0.30",

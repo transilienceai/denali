@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "product": "denali",
+  "change": "no_external_change",
+  "reason": "Replace Clerk's stock sign-in card with Denali's own invite-only page and add one public, browser-only operation that forwards a visitor's work email and company domain to the Denali team. No tenant data is read or written and no authenticated Denali API permission changes.",
+  "capabilities": [],
+  "contract_files": [],
+  "documentation_files": [],
+  "test_files": [],
+  "cli": {
+    "impact": "none",
+    "reason": "No CLI command, machine permission, token shape, receiver route or existing response schema changes; asking for an invitation happens before anyone has an account."
+  },
+  "gateway": {
+    "impact": "none",
+    "reason": "No Platform broker or gateway method changes; the operation is recorded as an excluded public access request in the capability surface map."
+  }
+}

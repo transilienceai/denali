@@ -1,15 +1,15 @@
 {
   "schema_version": 1,
   "baseline_revision": "a7c74e5915b5d079500788192e69d821fa900f4d",
-  "public_operation_count": 161,
-  "explicit_public_operation_count": 157,
+  "public_operation_count": 162,
+  "explicit_public_operation_count": 158,
   "existing_named_read_count": 28,
   "existing_named_write_count": 3,
   "release_named_read_count": 43,
   "release_named_write_count": 16,
   "release_named_resource_write_count": 4,
   "scope_statement": "Product feature parity through named guarded capabilities; deliberately not literal public API parity.",
-  "browser_operation_count": 136,
+  "browser_operation_count": 137,
   "exceptions": {
     "github_incomplete_recovery": "The optional retry_of body on the existing GitHub browser collection route is an authenticated admin checkpoint-recovery workflow. The server validates the full unchanged connection boundary and retains complete historical results without provider reads or fresh timestamps, then retries incomplete repositories only. No client repository list, connection edit or provider grant is accepted. Existing public named collection, jobs and results requests/projections remain unchanged; this private recovery option is deliberately not a new MCP/CLI parameter.",
     "investigation_casework": "Persistent investigation cases are authenticated tenant-scoped analyst workflow records over exact detections. The initial browser contract supports bounded case text, self-assignment, optimistic concurrency, supporting-detection links and append-only audit events. It does not change evidence, declare an incident, approve a response or execute a provider action. External mutation idempotency, free-text projection and scopes require a separate capability review.",
@@ -19,6 +19,7 @@
     "security_admin_user_creation": "Password-based Clerk user creation remains a secure browser workflow; passwords must never enter model/chat context.",
     "security_admin_invitations": "Bulk invitations affect shared Clerk Organization membership across applications. A future capability requires separate per-action, recipient-role, confirmation, and audit design; not included in this rollout.",
     "ci_oidc": "GitHub Actions ingestion binds a verified CI workflow/run/repository to the workload. Human MCP identities cannot impersonate or bypass that separate trust boundary.",
+    "access_request": "Signed-out visitors ask for an invitation from the sign-in page. The unauthenticated operation accepts only a work email and a company domain, is limited per visitor, forwards one message to the Denali team's contact service, and reads or writes no tenant data. It is not a user capability and is not offered through the CLI or MCP.",
     "provider_callback": "One-time state/consent callbacks are provider protocols, not user-invoked capabilities.",
     "operator": "Health, navigation, API documentation, deployment, migrations, and direct CLI evaluation execution are operator workflows. Evaluation result histories remain product capabilities.",
     "eiger_attack_replay": "The packaged Eiger replay command is an explicitly synthetic local/development operator workflow. It generates metadata-only OpenShell evidence and writes only with an explicit ingest flag, demo-mode opt-in, exact tenant and database configuration, and non-production environment guards. It is not an API, MCP, gateway, provider-execution or customer production capability.",
@@ -30,6 +31,7 @@
     "runtime_evidence_ingestion": "Runtime sensor enrollment, archive receipt, bounded OTLP GenAI trace/log intake, and the Agent Beacon metadata adapter use a separate tenant-bound Ed25519 machine protocol with one-time enrollment, replay nonces, server-resolved source and epoch, checksum-bound private sanitized projections, and durable receipts. OTLP raw bytes, raw Beacon JSONL, and content-bearing fields are discarded before persistence. Sensor routes cannot select a tenant and are intentionally excluded from human CLI/MCP capability exposure. Human sensor roster, health and lifecycle operations remain Clerk organization-scoped browser workflows; tokens, public-key material, raw telemetry, object keys, and signing material are never projected through generic tools."
   },
   "operations": [
+    {"method":"POST","path":"/v1/access-requests","handler":"request_access","browser_methods":["requestAccess"],"class":"access_request","disposition":"excluded_public_access_request","capability":null},
     {"method":"GET","path":"/v1/runtime-evidence/sensors","handler":"list_sensors","browser_methods":["runtimeEvidenceSensors"],"class":"runtime_evidence_control","disposition":"excluded_authenticated_browser_handoff","capability":null},
     {"method":"GET","path":"/v1/runtime-evidence/health","handler":"sensor_health","browser_methods":["runtimeEvidenceHealth"],"class":"runtime_evidence_control","disposition":"excluded_authenticated_browser_health","capability":null},
     {"method":"POST","path":"/v1/runtime-evidence/enrollments","handler":"create_enrollment","browser_methods":["createRuntimeSensorEnrollment"],"class":"runtime_evidence_control","disposition":"excluded_authenticated_browser_handoff","capability":null},

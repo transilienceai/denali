@@ -30,6 +30,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse,
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 from starlette.concurrency import run_in_threadpool
 
+from denali.api.access_requests import ACCESS_REQUEST_PATH, register_access_request_routes
 from denali.api.auth import (
     AuthContext,
     AuthenticationError,
@@ -7564,6 +7565,7 @@ def create_app(
 
     register_runtime_evidence_routes(app)
     register_remediation_routes(app)
+    register_access_request_routes(app)
     return app
 
 
@@ -7902,7 +7904,8 @@ def _is_public_request(request: Request) -> bool:
     ):
         return True
     if request.method == "POST" and (
-        request.url.path == "/v1/runtime-evidence/sensors/enroll"
+        request.url.path == ACCESS_REQUEST_PATH
+        or request.url.path == "/v1/runtime-evidence/sensors/enroll"
         or request.url.path == "/v1/runtime-evidence/uploads"
         or request.url.path == "/v1/runtime-evidence/losses"
         or request.url.path == "/v1/runtime-evidence/otlp/v1/traces"

@@ -56,8 +56,10 @@ the same-origin API boundary instead of exposing the Clerk secret in Vercel:
   with a server-configured `DENALI_WEB_URL` invitation redirect and returns a per-address result
   so partial failure can be retried. Clerk's shared Account Portal must not choose another
   Transilience application as the invitation destination.
-- The Denali sign-in form preserves Clerk's invitation ticket on invitation handoffs while ordinary
-  sign-ins keep Denali's forced return URL. After authentication, the workspace picker lists the
+- Denali draws its own signed-out page on Clerk's browser client: Google, Microsoft, email code and
+  invitation tickets. A step it does not have, such as a second factor, opens Clerk's component
+  below `/sign-in/` or `/sign-up/`. An invitation ticket is used wherever its link lands, and
+  ordinary sign-ins keep Denali's forced return URL. After authentication, the workspace picker lists the
   signed-in user's existing memberships and pending invitations from Clerk. The user can accept
   an invitation or open a membership; Denali does not offer self-service Organization creation.
   When the newly accepted Organization is the user's only membership, it becomes active
@@ -99,10 +101,17 @@ Evidence import submission also requires an expected-organization guard and
 explicit confirmation; the native durable job and gateway audit commit atomically,
 while the existing leased worker owns ingestion and evaluation.
 
-`/healthz`, API documentation, and the Entra and GitHub provider callbacks are public at
-the HTTP middleware layer. Callback authorization instead uses verified, expiring, one-time setup
+`/healthz`, API documentation, `POST /v1/access-requests`, and the Entra and GitHub provider
+callbacks are public at the HTTP middleware layer. Callback authorization instead uses verified, expiring, one-time setup
 state. The stored state resolves both tenant and connection, so changing the browser's active
 Organization cannot redirect a callback into another tenant.
+
+`POST /v1/access-requests` is public because the visitor has no account yet. It accepts a work email
+and a company domain as JSON, at most 2 KB, and forwards one message to the Denali team's contact
+service, which posts it to Slack. It reads and writes no tenant data, creates no account or
+invitation, and logs nothing about the visitor. A person on the team decides and sends the
+invitation. Each network address gets three confirmed requests in 30 minutes, counted per API
+container. The route answers `503` unless its three settings are present.
 
 ## Durable work
 
@@ -226,6 +235,8 @@ Modal receives core backend configuration:
 | `CLERK_SECRET_KEY` | Clerk backend operations and instance JWKS lookup | Yes |
 | `CLERK_AUTHORIZED_PARTIES` | Allowed production browser origins | No |
 | `DENALI_WEB_URL`, `DENALI_CORS_ORIGINS` | Canonical web and controlled direct-call origins | No |
+| `DENALI_CONTACT_SERVICE_URL` | Contact service that receives access requests; production only | No |
+| `DENALI_CONTACT_SERVICE_PROXY_KEY`, `DENALI_CONTACT_SERVICE_PROXY_SECRET` | Modal proxy token for that service | Yes |
 
 Provider values in Modal describe Denali-operated integrations: the GitHub App, Azure multi-tenant
 application, GCP operator project, private setup-artifact locations, and Modal's AWS OIDC role.

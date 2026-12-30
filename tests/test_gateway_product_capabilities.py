@@ -392,6 +392,7 @@ def test_exhaustive_public_surface_map_covers_every_explicit_route_and_browser_m
     actual = set()
     product_sources = [
         ("src/denali/api/app.py", "app", ""),
+        ("src/denali/api/access_requests.py", "app", ""),
         ("src/denali/api/runtime_evidence.py", "app", ""),
         ("src/denali/resource_writes/api.py", "app", ""),
         ("src/denali/api/shared_azure_repos.py", "router", "/v1/shared/connections/azure-repos"),
