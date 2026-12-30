@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "product": "denali",
+  "change": "no_external_change",
+  "reason": "Give the signed-out browser page a new look: twelve pictures of what Denali finds beside the existing sign-in and Request access steps. No API operation, authentication step, permission, tenant data or public contract changes.",
+  "capabilities": [],
+  "contract_files": [],
+  "documentation_files": [],
+  "test_files": [],
+  "cli": {
+    "impact": "none",
+    "reason": "Only the browser page for signed-out people changes. No CLI command, login scope, token shape or response schema changes."
+  },
+  "gateway": {
+    "impact": "none",
+    "reason": "No Platform broker or gateway method changes; the page calls the same operations as before."
+  }
+}

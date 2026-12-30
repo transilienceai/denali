@@ -12,7 +12,7 @@ Use the same visual language from workspace selection through setup, evidence re
 | `detections.css` | Behavioral analysis, evaluation results and rule coverage, including narrow layouts. |
 | `detailViews.css` | Resource drawers, tabs, evidence properties, investigation timelines and casework. |
 | `onboarding.css` | Native and shared provider selection, forms, progress and validation coverage. |
-| `signedOut.css` | The signed-out page: the example agent, sign-in steps and Request access. |
+| `signedOut.css`, `whatDenaliFinds.css` | The signed-out page: its two layouts, the sign-in steps and Request access, then the purple side with what Denali finds. |
 | `states.css`, `motion.css` | Loading, errors, animations and the reduced-motion policy. |
 
 Use `--canvas` for the page, `--panel` for raised content, `--line` for separators, `--ink` for primary text, `--muted` for supporting text and `--accent` for links and selected controls. The brand mark and chart use `--color-role-foreground-brand`. Pair action and status backgrounds with their foreground roles and a visible label. Use the type, spacing and radius tokens. Keep color literals and pixel font sizes out of feature sheets.

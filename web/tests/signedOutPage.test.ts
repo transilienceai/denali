@@ -23,6 +23,8 @@ const originalWarn = console.warn;
 
 before(async () => {
   dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://denali.example/", pretendToBeVisual: true });
+  // jsdom has no animations. Without this React waits for the events of an old browser.
+  Object.assign(dom.window, { AnimationEvent: dom.window.Event });
   // jsdom can't leave a page, so its window gets a `location` that only notes where to.
   const { location } = dom.window;
   const noted = {
@@ -154,7 +156,7 @@ test("someone who is signed in gets Denali and nothing of the sign-in page", asy
 
 test("someone who is signed out gets our own page, and never Denali or Clerk's form", async () => {
   await open("/issues", withClient().clerk);
-  assert.equal(heading(), "Sign in");
+  assert.equal(heading(), "Sign in to Denali");
   assert.match(page.textContent!, /Know what your AI agents can do\./);
   assert.doesNotMatch(page.textContent!, /Denali itself|Clerk's own/);
   assert.equal(page.querySelectorAll("h1").length, 1);
@@ -165,9 +167,9 @@ test("while Clerk is loading nobody sees Denali or a form, and without Clerk acc
   await open("/", { loaded: false, status: "loading" });
   assert.match(page.textContent!, /^Loading Denali/);
   await act(async () => clerkStandIn.changeClerk({ status: "error" }));
-  assert.equal(heading(), "Sign in");
+  assert.equal(heading(), "Sign in to Denali");
   assert.deepEqual(alerts(), ["Sign-in didn't load. Check your connection and reload the page."]);
-  assert.equal(page.querySelector("input"), null);
+  assert.equal(page.querySelectorAll(".signed-out-panel input").length, 0);
   await press("Request access");
   assert.equal(heading(), "Request access");
 });
@@ -177,7 +179,7 @@ test("a session that Clerk forgets for a moment doesn't flash the sign-in page",
   await act(async () => clerkStandIn.changeClerk({ loaded: false, session: undefined }));
   assert.match(page.textContent!, /^Loading Denali/);
   await act(async () => clerkStandIn.changeClerk({ loaded: true, session: null, client: withClient().clerk.client }));
-  assert.equal(heading(), "Sign in", "once Clerk says that the session is over");
+  assert.equal(heading(), "Sign in to Denali", "once Clerk says that the session is over");
 });
 
 // ---- Signing in ----
@@ -240,7 +242,7 @@ test("an unknown email leads to Request access with the email filled in, and Bac
   assert.equal(address(), "/request-access");
   assert.deepEqual([field("Work email").value, field("Company domain").value], ["ada@acme.com", "acme.com"]);
   await back();
-  assert.equal(heading(), "Sign in");
+  assert.equal(heading(), "Sign in to Denali");
   assert.equal(address(), "/");
   assert.equal(field("Work email").value, "ada@acme.com");
 });
@@ -410,7 +412,7 @@ test("a new code can be sent after the pause, and starts another", async () => {
 test("the second half of a double click doesn't press what the new step has in that place", async () => {
   await open("/", withClient().clerk);
   await act(async () => { button("Request access").dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true, detail: 2 })); });
-  assert.equal(heading(), "Sign in");
+  assert.equal(heading(), "Sign in to Denali");
   await act(async () => { button("Request access").dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 })); });
   assert.equal(heading(), "Request access");
 });
@@ -427,7 +429,7 @@ test("someone whose code is accepted late still gets in after moving on", async 
   await press("Continue");
   await type("Code", "123456");
   await back();
-  assert.equal(heading(), "Sign in");
+  assert.equal(heading(), "Sign in to Denali");
   await act(async () => answer());
   await settle();
   assert.deepEqual(opened, ["sess_9"]);
@@ -502,7 +504,7 @@ test("Forward after a request shows that it was sent, not a form that looks unse
   await type("Work email", "ada@acme.com");
   await press("Send request");
   await back();
-  assert.equal(heading(), "Sign in");
+  assert.equal(heading(), "Sign in to Denali");
   await travel(() => dom.window.history.forward());
   assert.equal(heading(), "Request sent");
 });
@@ -553,23 +555,60 @@ test("a request that may not have arrived is never called sent, and isn't repeat
 test("someone with an account can go from Request access to Sign in", async () => {
   await open("/request-access", withClient().clerk);
   await press("Sign in");
-  assert.equal(heading(), "Sign in");
+  assert.equal(heading(), "Sign in to Denali");
   assert.equal(address(), "/");
 });
 
-// ---- The picture of an agent ----
+// ---- What Denali finds ----
 
-test("the picture is marked as an example and answers to its buttons", async () => {
+const finds = () => [...page.querySelectorAll<HTMLElement>(".finds-list li")];
+const icons = () => [...page.querySelectorAll<HTMLInputElement>(".finds-dock input")];
+const shown = () => {
+  const now = Number(page.querySelector<HTMLElement>(".finds")!.style.getPropertyValue("--now"));
+  assert.deepEqual(icons().map(({ checked }) => checked), icons().map((_, index) => index === now), "the row says the same as the picture");
+  return finds()[now].querySelector(".finds-name")!.textContent;
+};
+const roundIsOver = (element: Element) => act(async () => {
+  element.dispatchEvent(new dom.window.Event("animationiteration", { bubbles: true }));
+});
+
+test("everything that Denali finds is there as text, with a picture and an icon", async () => {
   await open("/", withClient().clerk);
-  const picture = page.querySelector(".agent-access")!;
-  assert.match(picture.textContent!, /Example data/);
-  const agents = [...picture.querySelectorAll<HTMLButtonElement>(".agent-access-agent")];
-  assert.equal(agents.length, 4);
-  const pressed = () => agents.map((each) => each.getAttribute("aria-pressed"));
-  assert.deepEqual(pressed(), ["true", "false", "false", "false"]);
-  const firstList = picture.querySelector("ul")!.textContent;
-  await act(async () => agents[1].click());
-  assert.deepEqual(pressed(), ["false", "true", "false", "false"]);
-  assert.notEqual(picture.querySelector("ul")!.textContent, firstList);
-  assert.equal(heading(), "Sign in", "the form is not touched");
+  assert.equal(finds().length, 12);
+  assert.equal(icons().length, 12, "the styles count on twelve");
+  for (const [index, find] of finds().entries()) {
+    const [name, sentence] = [...find.querySelectorAll("p")].map((each) => each.textContent!);
+    assert.ok(name && sentence.endsWith("."), name);
+    assert.equal(find.querySelector("img")!.getAttribute("alt"), "", "the text beside it says it all");
+    assert.equal(find.style.getPropertyValue("--turn"), String(index));
+    const label = icons()[index].closest("label")!;
+    assert.equal(label.style.getPropertyValue("--turn"), String(index), "the icon of the same one");
+    for (const word of label.textContent!.split(/[\s\u00a0]/)) assert.ok(word.length <= 9, `"${word}" is too wide for its icon`);
+  }
+  assert.equal(new Set(finds().map((find) => find.querySelector("img")!.src)).size, 12);
+});
+
+test("the pictures take turns, and begin again after the last one", async () => {
+  await open("/", withClient().clerk);
+  assert.equal(shown(), "AI agents");
+  const list = page.querySelector(".finds-list")!;
+  await roundIsOver(finds()[0].querySelector("img")!);
+  assert.equal(shown(), "AI agents", "a picture that floats has rounds of its own");
+  const seen = [shown()];
+  for (let turn = 0; turn < 12; turn += 1) {
+    await roundIsOver(list);
+    seen.push(shown());
+  }
+  assert.equal(new Set(seen).size, 12);
+  assert.equal(seen.at(-1), "AI agents");
+});
+
+test("an icon shows its picture, and the form isn't touched", async () => {
+  await open("/", withClient().clerk);
+  await type("Work email", "ada@acme.com");
+  await act(async () => icons()[6].click());
+  assert.equal(shown(), "Missing guardrails");
+  assert.equal(document.activeElement, icons()[6], "so that the arrow keys go on from here");
+  assert.equal(heading(), "Sign in to Denali");
+  assert.equal(field("Work email").value, "ada@acme.com");
 });

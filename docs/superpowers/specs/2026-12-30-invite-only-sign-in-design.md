@@ -1,7 +1,8 @@
 # Invite-only sign-in and Request access
 
-Status: direction approved on 30 December 2026 ("not 100 %, but we can start"). The left side of the
-page may still change, so it is one self-contained component.
+Status: live since 30 December 2026. The left side and the layout have since been replaced; see
+[the sign-in page's look](2026-12-30-sign-in-look-design.md). What is written here about the example
+agent and about windows under 1000 px describes the first version.
 
 ## Why
 
