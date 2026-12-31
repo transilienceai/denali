@@ -39,7 +39,7 @@ def values(dsn):
     return {
         "DENALI_DSN": dsn, "CLERK_SECRET_KEY": "sk_test_synthetic-only",
         "CLERK_JWT_KEY": "synthetic-public-verifier",
-        "DENALI_DEPLOYMENT_WORKSPACE": "transilience",
+        "DENALI_DEPLOYMENT_WORKSPACE": "transilience-dev",
         "DENALI_DEPLOYMENT_ENVIRONMENT": "denali-dev",
         "DENALI_DEPLOYMENT_APP": "denali-dev",
         "DENALI_DEPLOYMENT_EXECUTION_MODE": "standby",
@@ -102,9 +102,9 @@ def test_comparison_detects_each_stable_identity_and_data_change(key):
 
 def test_comparison_accepts_different_runtime_and_snapshot_time_only():
     before = {key: "synthetic" for key in readiness.INVARIANT_KEYS}
-    before.update(sampled_at="before", deployment={"workspace": "transilience"})
+    before.update(sampled_at="before", deployment={"workspace": "transilience-dev"})
     after = {**before, "sampled_at": "after", "deployment": {
-        "workspace": "transilience", "revision": "b" * 40,
+        "workspace": "transilience-dev", "revision": "b" * 40,
     }}
     assert readiness.compare_snapshots(before, after) == []
 
@@ -117,7 +117,7 @@ def test_empty_or_incomplete_snapshot_cannot_prove_data_parity():
 def test_canceled_destination_snapshot_is_rejected_before_connect(monkeypatch, pin):
     monkeypatch.setattr(readiness.psycopg, "connect", lambda *a, **k: pytest.fail("network"))
     candidate = values("postgresql://user@host/denali-dev")
-    candidate.update(DENALI_DEPLOYMENT_WORKSPACE="transilience-dev",
+    candidate.update(DENALI_DEPLOYMENT_WORKSPACE="transilience",
                      DENALI_DEPLOYMENT_DATABASE_FINGERPRINT=pin)
     with pytest.raises(readiness.ReadinessFailure, match="workspace is unavailable"):
         readiness.snapshot_from_environment(candidate)

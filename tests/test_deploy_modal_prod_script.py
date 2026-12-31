@@ -41,15 +41,15 @@ esac
         """#!/usr/bin/env bash
 set -euo pipefail
 if [[ "$*" == "token info"* ]]; then
-  workspace="${FAKE_MODAL_WORKSPACE:-transilience}"
+  workspace="${FAKE_MODAL_WORKSPACE:-transilience-dev}"
   if [[ -z "${FAKE_MODAL_WORKSPACE:-}" ]]; then
-    if [[ "$*" == *"--profile transilience-dev"* \
+    if [[ "$*" == *"--profile transilience" \
       || "${MODAL_TOKEN_ID:-}" == "ak-synthetic-destination-service-test" ]]; then
-      workspace="transilience-dev"
+      workspace="transilience"
     fi
   fi
-  workspace_id="ac-v1CZ9TWcqA7282i3kcFYa9"
-  if [[ "$workspace" == "transilience-dev" ]]; then workspace_id="ac-vKiTpKS3Ayivec1BO6d1j5"; fi
+  workspace_id="ac-vKiTpKS3Ayivec1BO6d1j5"
+  if [[ "$workspace" == "transilience" ]]; then workspace_id="ac-v1CZ9TWcqA7282i3kcFYa9"; fi
   printf 'Token: ak-synthetic-sensitive-metadata\nWorkspace: %s (%s)\n' "$workspace" "$workspace_id"
   exit 0
 fi
@@ -229,14 +229,18 @@ def test_production_deploy_runs_p0_check_migration_deploy_and_smoke_tests(
     assert calls.count("jira-flag false\n") == 4
     assert (
         "smoke scripts/verify_modal_ingress.py --environment production "
-        "--modal-origin https://transilience-denali-prod--denali-production-api.modal.run "
+        "--modal-origin https://transilience-dev-denali-prod--denali-production-api.modal.run "
         "--web-origin https://denali.transilience.cloud"
     ) in calls
     assert "wk-synthetic-deploy-test" not in calls
     assert "ws-synthetic-deploy-test" not in calls
     assert "ak-synthetic-sensitive-metadata" not in result.stdout + result.stderr
-    assert f"--workspace transilience --execution-mode active --expected-revision {SHA}" in calls
-    assert calls.count(f"deployment transilience denali-prod denali-production active {SHA}") == 4
+    assert (
+        f"--workspace transilience-dev --execution-mode active --expected-revision {SHA}"
+    ) in calls
+    assert calls.count(
+        f"deployment transilience-dev denali-prod denali-production active {SHA}"
+    ) == 4
 
 
 def test_production_deploy_carries_true_jira_selector(tmp_path: Path) -> None:
@@ -276,11 +280,11 @@ def test_source_release_does_not_require_any_destination_credentials(tmp_path):
     result = _run(tmp_path, "--confirm-production", GITHUB_ACTIONS="true",
                   GITHUB_REF="refs/heads/main", GITHUB_SHA=SHA)
     assert result.returncode == 0, result.stderr
-    assert "transilience-dev" not in (tmp_path / "calls.log").read_text()
+    assert "transilience " not in (tmp_path / "calls.log").read_text()
 
 
 @pytest.mark.parametrize("arguments", [
-    ("--workspace", "transilience-dev"), ("--execution-mode", "standby"),
+    ("--workspace", "transilience"), ("--execution-mode", "standby"),
     ("--prepare-source-schema",), ("--database-fingerprint", "b" * 64),
 ])
 def test_retired_migration_arguments_cannot_reach_modal(tmp_path, arguments):
@@ -290,7 +294,7 @@ def test_retired_migration_arguments_cannot_reach_modal(tmp_path, arguments):
 
 
 @pytest.mark.parametrize("override", [
-    {"DENALI_DEPLOYMENT_WORKSPACE": "transilience-dev"},
+    {"DENALI_DEPLOYMENT_WORKSPACE": "transilience"},
     {"DENALI_DEPLOYMENT_EXECUTION_MODE": "canary"},
     {"DENALI_DEPLOYMENT_EXECUTION_MODE": "standby"},
     {"DENALI_DEPLOYMENT_PREPARE_SOURCE_SCHEMA": "true"},
@@ -309,7 +313,7 @@ def test_source_proof_failure_prevents_mutations(tmp_path):
 
 
 def test_real_source_workspace_is_verified_even_after_proof(tmp_path):
-    result = _run(tmp_path, "--confirm-production", FAKE_MODAL_WORKSPACE="transilience-dev")
+    result = _run(tmp_path, "--confirm-production", FAKE_MODAL_WORKSPACE="transilience")
     assert result.returncode == 1
     assert "authenticated Modal workspace" in result.stderr
     assert "ak-synthetic-sensitive-metadata" not in result.stderr

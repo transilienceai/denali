@@ -54,7 +54,7 @@ def configuration(
     web_origin: str,
     values: Mapping[str, str],
     *,
-    workspace: str = "transilience",
+    workspace: str = "transilience-dev",
 ) -> dict[str, str]:
     try:
         target = deployment_target(environment, workspace)
@@ -165,7 +165,7 @@ def check(
     web_origin: str,
     values: Mapping[str, str],
     *,
-    workspace: str = "transilience",
+    workspace: str = "transilience-dev",
     execution_mode: str = "active",
     expected_revision: str | None = None,
     include_development_routes: bool = False,
@@ -262,7 +262,7 @@ def check(
 def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--environment", choices=tuple(ORIGINS), required=True)
-    parser.add_argument("--workspace", choices=WORKSPACES, default="transilience")
+    parser.add_argument("--workspace", choices=WORKSPACES, default="transilience-dev")
     parser.add_argument("--execution-mode", choices=EXECUTION_MODES, default="active")
     parser.add_argument("--expected-revision")
     parser.add_argument("--modal-origin", required=True)

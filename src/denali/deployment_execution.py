@@ -46,7 +46,7 @@ class DeploymentExecutionDeferred(RuntimeError):
 
 @dataclass(frozen=True)
 class DeploymentExecution:
-    workspace: str = "transilience"
+    workspace: str = "transilience-dev"
     environment: str = "denali-prod"
     app: str = "denali-production"
     mode: str = "active"
@@ -61,8 +61,8 @@ class DeploymentExecution:
         mode = values.get("DENALI_DEPLOYMENT_EXECUTION_MODE", "active")
         if mode not in {"active", "draining", "standby", "canary"}:
             raise ValueError("deployment execution mode is invalid")
-        workspace = values.get("DENALI_DEPLOYMENT_WORKSPACE", "transilience")
-        if workspace != "transilience":
+        workspace = values.get("DENALI_DEPLOYMENT_WORKSPACE", "transilience-dev")
+        if workspace != "transilience-dev":
             raise ValueError("deployment workspace is invalid")
         actual_environment = values.get("MODAL_ENVIRONMENT", "")
         if actual_environment and actual_environment not in {"denali-prod", "denali-dev"}:

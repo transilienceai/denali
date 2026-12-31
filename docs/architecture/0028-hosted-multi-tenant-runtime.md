@@ -299,28 +299,24 @@ function is not configured for collection in development.
 Local Compose mode remains supported for development with one configured tenant and no Clerk
 authorization. Local mode is not a production topology and must not weaken hosted defaults.
 
-### Fixed workspace ownership after migration cancellation
+### Fixed workspace ownership
 
-The proposed move to `transilience-dev` was cancelled on 2 December 2026. Both
-hosted environments remain in `transilience`; the public routing manifest and
-normal release tooling reject any other workspace. The dedicated handoff
-workflow and its write-capable operator entrypoints are retired. See the
-[cancellation record](../development/modal-workspace-migration.md).
+Both hosted environments run in the Modal workspace `transilience-dev`, separated
+by Modal environment. The public routing manifest and the release tooling reject
+any other workspace. See [Denali's Modal workspace](../development/modal-workspace-migration.md).
 
-Normal releases authenticate the actual source workspace, require one deployed
-source App, verify its reviewed revision/history and protected database identity,
-and retain same-origin callbacks, Clerk authorization and Modal proxy
-authentication. They require only source credentials. Production remains active;
-development currently remains standby and defaults to standby if its protected
-mode configuration is missing. The main cleanup PR does not push or activate
-`dev`; a subsequent reviewed standby promotion updates its release guards
-without activating development work.
+Releases authenticate the actual workspace, require one deployed App, verify its
+reviewed revision, history and protected database identity, and retain same-origin
+callbacks, Clerk authorization and Modal proxy authentication. A first deployment
+into an empty environment needs an explicit protected setting that names the
+workspace, and it still checks the workspace, revision and database pin.
+Production is always active; development uses its protected mode and defaults to
+standby when that is missing.
 
-Deployment-local read-only/standby fences and explicit database pins remain
-useful safeguards. Private source identity/readiness diagnostics remain bounded
-and read-only. Destination transfer, handoff diagnostics and job-expiry functions
-are removed; no connection, provider permission, job or evidence is changed by
-cancellation. Existing CLI/MCP and Platform receiver routing remain unchanged.
+Deployment-local read-only and standby fences and explicit database pins remain
+useful safeguards. Private identity and readiness diagnostics remain bounded and
+read-only. A workspace change alters no connection, provider permission, job or
+evidence.
 
 ## Observability and acceptance
 

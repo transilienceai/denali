@@ -7,7 +7,7 @@ receiver is opt-in: with both production machine IDs unset, the internal
 routes return 404 and existing browser/connector behavior is unchanged.
 Partial machine configuration fails startup rather than allowing access.
 The gateway calls the direct production Modal API origin
-(`https://transilience-denali-prod--denali-production-api.modal.run`) with
+(`https://transilience-dev-denali-prod--denali-production-api.modal.run`) with
 the exact `/internal/v1/*` paths below. The browser's Vercel `/api/*` rewrite
 is not a server-to-server base URL.
 

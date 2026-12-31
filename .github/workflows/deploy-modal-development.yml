@@ -76,8 +76,10 @@ jobs:
       name: denali-dev
       url: https://denali-dev.transilience.cloud
     env:
-      # Workspace migration was cancelled; normal releases have one fixed owner.
-      DENALI_DEPLOYMENT_WORKSPACE: transilience
+      # Releases have one fixed owner.
+      DENALI_DEPLOYMENT_WORKSPACE: transilience-dev
+      # Set only for the first deployment into an empty environment, then removed.
+      DENALI_FIRST_DEPLOYMENT_WORKSPACE: ${{ vars.DENALI_FIRST_DEPLOYMENT_WORKSPACE || '' }}
       DENALI_DEPLOYMENT_EXECUTION_MODE: ${{ vars.DENALI_DEVELOPMENT_EXECUTION_MODE || 'standby' }}
       DENALI_DEPLOYMENT_DATABASE_FINGERPRINT: ${{ vars.DENALI_ACTIVE_DATABASE_FINGERPRINT || '' }}
       MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
