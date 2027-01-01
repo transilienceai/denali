@@ -1,6 +1,5 @@
 import { LoadingState, LoadingStatus } from "./LoadingState";
 import {
-  OrganizationSwitcher,
   useClerk,
   useOrganization,
   useSession,
@@ -39,6 +38,7 @@ import {
 } from "react";
 import { api, type OrganizationRole } from "./api";
 import { MAX_BULK_INVITES, parseBulkEmails } from "./profileMembers";
+import WorkspaceSwitcher from "./WorkspaceSwitcher";
 
 type ProfileSection = "account" | "organization" | "members";
 type Notice = { kind: "success" | "error"; message: string };
@@ -122,7 +122,7 @@ export default function ProfilePage() {
         </div>
         <div className="profile-hero-context">
           <span>Active organization</span>
-          <OrganizationSwitcher hidePersonal organizationProfileMode="navigation" organizationProfileUrl="/profile" />
+          <WorkspaceSwitcher />
         </div>
       </section>
 
@@ -491,7 +491,7 @@ function OrganizationSection({
           <ProfileAvatar imageUrl={organization.imageUrl} fallback={organization.name} />
           <div><span>Current organization</span><h3>{organization.name}</h3><p>{organization.slug || "No organization slug"}</p></div>
         </div>
-        <div className="organization-switcher-block"><span>Switch workspace</span><OrganizationSwitcher hidePersonal organizationProfileMode="navigation" organizationProfileUrl="/profile" /></div>
+        <div className="organization-switcher-block"><span>Switch workspace</span><WorkspaceSwitcher /></div>
       </section>
 
       <section className="profile-stat-grid profile-wide-card">
@@ -534,7 +534,7 @@ function NoOrganization() {
       <Building2 />
       <h3>Select an organization</h3>
       <p>Denali requires an active Clerk organization before workspace settings can be managed.</p>
-      <OrganizationSwitcher hidePersonal organizationProfileMode="navigation" organizationProfileUrl="/profile" />
+      <WorkspaceSwitcher />
     </section>
   );
 }
@@ -714,7 +714,7 @@ function MembersSection({
     if (!createdCredentials) return;
     try {
       await navigator.clipboard.writeText(
-        `Email: ${createdCredentials.email}\nPassword: ${createdCredentials.password}\nClerk user ID: ${createdCredentials.userId}`,
+        `Sign in at: ${window.location.origin}\nEmail: ${createdCredentials.email}\nPassword: ${createdCredentials.password}\nClerk user ID: ${createdCredentials.userId}`,
       );
       onNotice({ kind: "success", message: "Credentials copied. Share them through a secure channel." });
     } catch (error) {
@@ -818,7 +818,7 @@ function MembersSection({
 
             {accessMode === "create" && createdCredentials && (
               <div className="profile-credential-result" role="status">
-                <div><span>Credentials ready</span><strong>{createdCredentials.email}</strong><code>{createdCredentials.password}</code><small>Clerk ID: {createdCredentials.userId}</small></div>
+                <div><span>Credentials ready</span><strong>{createdCredentials.email}</strong><code>{createdCredentials.password}</code><small>Sign in at {window.location.origin}</small><small>Clerk ID: {createdCredentials.userId}</small></div>
                 <button type="button" className="secondary-action" onClick={() => void copyCredentials()}><Copy />Copy credentials</button>
                 <button type="button" className="profile-row-action" onClick={() => setCreatedCredentials(null)}>Clear</button>
               </div>

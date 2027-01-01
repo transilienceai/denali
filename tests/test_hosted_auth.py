@@ -62,6 +62,33 @@ class TenantRepository:
         return {"id": asset_id, "governance_status": status, "owner": owner, "notes": notes}
 
 
+class NewWorkspaceRepository(TenantRepository):
+    """Knows org_alpha. Any other organization has never been opened in Denali."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.known = {"org_alpha"}
+
+    def existing_tenant(self, clerk_organization_id: str) -> str | None:
+        return TENANTS[clerk_organization_id] if clerk_organization_id in self.known else None
+
+    def resolve_tenant(self, clerk_organization_id: str) -> str:
+        self.known.add(clerk_organization_id)
+        return TENANTS[clerk_organization_id]
+
+
+class FakeWorkspaceCreatorCheck:
+    def __init__(self, answer: bool | Exception) -> None:
+        self.answer = answer
+        self.asked: list[str] = []
+
+    def may_create(self, user_id: str) -> bool:
+        self.asked.append(user_id)
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
 class FakeClerkOrganizationAdmin:
     def __init__(self) -> None:
         self.invites: list[dict[str, str]] = []
@@ -117,6 +144,7 @@ class FakeClerkOrganizationAdmin:
 def _client(
     repository: TenantRepository,
     clerk_organization_admin: FakeClerkOrganizationAdmin | None = None,
+    workspace_creator_check: FakeWorkspaceCreatorCheck | None = None,
 ) -> TestClient:
     return TestClient(
         create_app(
@@ -124,6 +152,7 @@ def _client(
             auth_mode="clerk",
             authenticator=HeaderAuthenticator(),
             clerk_organization_admin=clerk_organization_admin,
+            workspace_creator_check=workspace_creator_check,
             migrate_on_start=False,
         )
     )
@@ -161,6 +190,47 @@ def test_active_organization_selects_an_isolated_denali_tenant() -> None:
     }
     assert beta.json()["tenant_id"] == TENANTS["org_beta"]
     assert repository.seen_tenants == [TENANTS["org_alpha"], TENANTS["org_beta"]]
+
+
+def test_only_the_team_opens_an_organization_denali_has_not_seen() -> None:
+    repository = NewWorkspaceRepository()
+    check = FakeWorkspaceCreatorCheck(False)
+    with _client(repository, workspace_creator_check=check) as client:
+        refused = client.get("/v1/context", headers={"Authorization": "Bearer beta-admin"})
+        assert refused.status_code == 403
+        assert "isn't open in Denali" in refused.json()["detail"]
+        assert refused.headers["cache-control"] == "no-store"
+        assert repository.known == {"org_alpha"}
+
+        check.answer = True
+        opened = client.get("/v1/context", headers={"Authorization": "Bearer beta-admin"})
+        assert opened.status_code == 200
+        assert opened.json()["tenant_id"] == TENANTS["org_beta"]
+
+        # Open from now on, for everyone in it.
+        check.answer = False
+        again = client.get("/v1/context", headers={"Authorization": "Bearer beta-admin"})
+        assert again.status_code == 200
+    assert check.asked == ["user_beta", "user_beta"]
+
+
+def test_an_open_workspace_never_waits_for_the_creator_check() -> None:
+    check = FakeWorkspaceCreatorCheck(RuntimeError("Clerk is down"))
+    with _client(NewWorkspaceRepository(), workspace_creator_check=check) as client:
+        for token in ("alpha-admin", "alpha-member"):
+            response = client.get("/v1/context", headers={"Authorization": f"Bearer {token}"})
+            assert response.status_code == 200
+    assert check.asked == []
+
+
+def test_a_failed_creator_check_opens_nothing() -> None:
+    repository = NewWorkspaceRepository()
+    check = FakeWorkspaceCreatorCheck(RuntimeError("sk_live_never_shown"))
+    with _client(repository, workspace_creator_check=check) as client:
+        response = client.get("/v1/context", headers={"Authorization": "Bearer beta-admin"})
+    assert response.status_code == 503
+    assert "sk_live" not in response.text
+    assert repository.known == {"org_alpha"}
 
 
 def test_members_can_read_but_only_admins_can_mutate() -> None:

@@ -76,6 +76,8 @@ Denali-generated Organization invitations include the environment's `DENALI_WEB_
 sign-ins still return to Denali. After authentication, users without an active
 Organization see memberships and pending invitations from their current Clerk account. They
 accept the invitation to join the existing workspace; they do not create a new Organization.
+A new Organization becomes a Denali workspace when someone with a verified `transilience.ai` or
+`networkintelligence.ai` address opens it first, so sign in with one to set up a test Organization.
 If the expected invitation is absent, confirm the email address and Clerk environment, then
 revoke and resend the invitation. Keep the redirect URL on the correct development or production
 domain. Invitation links sent before this behavior was deployed retain their old destination.

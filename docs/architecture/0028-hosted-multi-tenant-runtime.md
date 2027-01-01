@@ -61,7 +61,7 @@ the same-origin API boundary instead of exposing the Clerk secret in Vercel:
   below `/sign-in/` or `/sign-up/`. An invitation ticket is used wherever its link lands, and
   ordinary sign-ins keep Denali's forced return URL. After authentication, the workspace picker lists the
   signed-in user's existing memberships and pending invitations from Clerk. The user can accept
-  an invitation or open a membership; Denali does not offer self-service Organization creation.
+  an invitation or open a membership; the picker does not offer Organization creation.
   When the newly accepted Organization is the user's only membership, it becomes active
   automatically.
 - `POST /v1/profile/organization/users` creates a Clerk user and adds it to the active Organization.
@@ -75,7 +75,17 @@ requires password sign-in to be enabled and the supplied password to satisfy the
 instance's policy. The UI can retain the submitted password in browser memory long enough for the
 admin to copy it once, then clears it when the result or workflow is dismissed.
 
-On the first approved authenticated request, the API maps the active Clerk Organization ID to one
+Denali's workspaces are opened by the team only. Clerk is shared with other Transilience products,
+so an Organization there, whoever created it, is not yet a Denali workspace. The first request from
+an Organization without a tenant must come from a member whose verified main address is at
+`transilience.ai` or `networkintelligence.ai`; the API asks Clerk for it, answers everyone else with
+403 and creates nothing, and answers 503 when Clerk cannot be asked. Once the workspace is open, its
+other members enter without this check. The browser shows Clerk's "Create organization" to the same
+addresses only, returns to Denali afterwards instead of Clerk's shared default address, and leaves
+out Clerk's own invitation step because its links do not name Denali. That step is not needed: the
+Members tab sends the invitations.
+
+On that first approved request, the API maps the active Clerk Organization ID to one
 random Denali tenant UUID in the `tenant` table. This mapping is permanent. All existing tenant
 foreign keys and predicates continue to use the Denali UUID; Clerk identifiers do not become
 domain primary keys.

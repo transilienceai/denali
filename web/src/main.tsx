@@ -1,6 +1,5 @@
 import {
   ClerkProvider,
-  OrganizationSwitcher,
   UserButton,
   useAuth,
 } from "@clerk/react";
@@ -16,6 +15,7 @@ import { deploymentModeFromHealth, workspaceInitializationIssue, type Deployment
 import ProfilePage from "./ProfilePage";
 import SignInGate from "./SignInGate";
 import WorkspaceChooser from "./WorkspaceChooser";
+import WorkspaceSwitcher from "./WorkspaceSwitcher";
 import { posthogConfig } from "./posthog";
 import { LoadingStatus } from "./LoadingState";
 import "./design-system.css";
@@ -90,7 +90,7 @@ function HostedDenali() {
 
   if (!isLoaded) return <div className="auth-shell"><div className="auth-status"><LoadingStatus label="Loading Denali…" /></div></div>;
   if (!orgId) return <WorkspaceChooser />;
-  if (error) return <div className="auth-shell"><div className="auth-card" role={error.maintenance ? "status" : undefined}><h1>{error.title}</h1><p>{error.message}</p>{error.maintenance && <button className="primary-action" onClick={refreshAccess}>Try again</button>}<OrganizationSwitcher hidePersonal organizationProfileMode="navigation" organizationProfileUrl="/profile" /><UserButton userProfileMode="navigation" userProfileUrl="/profile" /></div></div>;
+  if (error) return <div className="auth-shell"><div className="auth-card" role={error.maintenance ? "status" : undefined}><h1>{error.title}</h1><p>{error.message}</p>{error.maintenance && <button className="primary-action" onClick={refreshAccess}>Try again</button>}<WorkspaceSwitcher /><UserButton userProfileMode="navigation" userProfileUrl="/profile" /></div></div>;
   if (!context || context.organization_id !== orgId) return <div className="auth-shell"><div className="auth-status"><LoadingStatus label="Authorizing workspace…" /></div></div>;
 
   return <App
@@ -99,7 +99,7 @@ function HostedDenali() {
     deploymentMode={deploymentMode}
     onRefreshAccess={refreshAccess}
     accountControls={<>
-      <div className="identity-control"><span>Workspace</span><OrganizationSwitcher hidePersonal organizationProfileMode="navigation" organizationProfileUrl="/profile" /></div>
+      <div className="identity-control"><span>Workspace</span><WorkspaceSwitcher /></div>
       <div className="identity-control"><span>Account</span><UserButton userProfileMode="navigation" userProfileUrl="/profile" /></div>
     </>}
     profilePage={<ProfilePage />}

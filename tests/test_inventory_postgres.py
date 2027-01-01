@@ -308,6 +308,25 @@ def test_clerk_organization_mapping_is_stable_and_isolated(repository) -> None:
     assert repo.resolve_tenant("org_DenaliPilotB") != first
 
 
+def test_looking_for_an_existing_tenant_notes_the_visit_but_never_creates_one(repository) -> None:
+    _, repo = repository
+    organization = f"org_Existing{uuid.uuid4().hex}"
+
+    assert repo.existing_tenant(organization) is None
+    assert repo.lookup_tenant(organization) is None
+
+    tenant = repo.resolve_tenant(organization)
+    with psycopg.connect(DSN, autocommit=True) as connection:
+        connection.execute(
+            "UPDATE denali_tenant SET last_seen_at = '2026-01-01' WHERE id = %s", (tenant,)
+        )
+        assert repo.existing_tenant(organization) == tenant
+        seen = connection.execute(
+            "SELECT last_seen_at > '2026-06-01' FROM denali_tenant WHERE id = %s", (tenant,)
+        ).fetchone()
+    assert seen == (True,)
+
+
 def test_shared_aws_worker_target_uses_server_resolved_org(repository) -> None:
     _, repo = repository
     clerk_org_id = f"org_SharedAws{uuid.uuid4().hex}"
