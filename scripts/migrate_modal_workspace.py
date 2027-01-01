@@ -9,7 +9,7 @@ import sys
 
 
 def main(arguments=None):
-    print("Workspace migration was cancelled; this operator is retired.", file=sys.stderr)
+    print("This workspace migration operator is retired.", file=sys.stderr)
     return 2
 
 

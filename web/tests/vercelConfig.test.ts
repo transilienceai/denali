@@ -46,8 +46,8 @@ test("Vercel routing preserves API and platform-owned routes before the SPA fall
   assert.equal(new RegExp(fallback.src).test("/"), true);
 });
 
-const production = "https://transilience-denali-prod--denali-production-api.modal.run";
-const development = "https://transilience-denali-dev--denali-dev-api.modal.run";
+const production = "https://transilience-dev-denali-prod--denali-production-api.modal.run";
+const development = "https://transilience-dev-denali-dev--denali-dev-api.modal.run";
 const secretNames = ["DENALI_MODAL_API_PROXY_KEY", "DENALI_MODAL_API_PROXY_SECRET"];
 
 test("compiled transport overwrites client Modal headers without replacing application authorization", () => {
@@ -101,11 +101,11 @@ test("production and development ingress reject mismatched or unreviewed target 
   ]) assert.throws(() => apiIngressRewrite(environment), /Denali|MODAL_API_ORIGIN/);
 });
 
-test("cancelled workspace destination cannot be selected by build configuration", () => {
+test("a workspace that does not own Denali cannot be selected by build configuration", () => {
   for (const target of ["production", "preview", "denali-dev"]) {
     assert.throws(() => apiIngressRewrite({
       VERCEL_TARGET_ENV: target,
-      DENALI_MODAL_WORKSPACE: "transilience-dev",
+      DENALI_MODAL_WORKSPACE: "transilience",
     }), /Unsupported Denali Modal workspace/);
   }
   for (const workspace of ["unknown", ""]) {

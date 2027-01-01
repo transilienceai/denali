@@ -22,7 +22,7 @@ outbound Platform proxy token.
 Store `DENALI_MODAL_API_PROXY_KEY` and `DENALI_MODAL_API_PROXY_SECRET` as
 sensitive server-only Vercel environment variables and as protected GitHub
 environment secrets for the matching deployment smoke check. Production uses
-`transilience` / `denali-prod`; Preview uses the separate development pair.
+`transilience-dev` / `denali-prod`; Preview uses the separate development pair.
 Keep the current production Clerk and Neon configuration unchanged.
 
 Never prefix these variables with `VITE_`, interpolate their values in response

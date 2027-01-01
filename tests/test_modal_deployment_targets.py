@@ -23,17 +23,17 @@ SPEC.loader.exec_module(targets)
 ])
 def test_exact_tuple_pins_source_workspace_and_environment(environment, modal_environment, app):
     target = targets.deployment_target(environment)
-    assert target["workspace"] == "transilience"
+    assert target["workspace"] == "transilience-dev"
     assert target["modal_environment"] == modal_environment
     assert target["app"] == app
     assert target["proxy_key_name"] == "DENALI_MODAL_API_PROXY_KEY"
     assert target["deployment_token_id_name"] == "MODAL_TOKEN_ID"
     with pytest.raises(ValueError, match="unreviewed"):
-        targets.deployment_target(environment, "transilience-dev")
+        targets.deployment_target(environment, "transilience")
 
 
 @pytest.mark.parametrize("environment,workspace", [
-    ("production", "unknown"), ("development", ""), ("denali-prod", "transilience"),
+    ("production", "unknown"), ("development", ""), ("denali-prod", "transilience-dev"),
     ("production", "https://attacker.example"),
 ])
 def test_only_reviewed_workspace_and_environment_names_resolve(environment, workspace):
@@ -62,9 +62,9 @@ def test_credential_preflight_captures_cli_output_and_pins_both_real_name_and_id
 
 
 @pytest.mark.parametrize("output", [
-    "Workspace: transilience (ac-wrong)\nToken: ak-sensitive-test\n",
-    "Workspace: transilience-dev (ac-vKiTpKS3Ayivec1BO6d1j5)\n",
-    "Workspace: transilience (ac-v1CZ9TWcqA7282i3kcFYa9)\nWorkspace: other (ac-other)\n",
+    "Workspace: transilience-dev (ac-wrong)\nToken: ak-sensitive-test\n",
+    "Workspace: transilience (ac-v1CZ9TWcqA7282i3kcFYa9)\n",
+    "Workspace: transilience-dev (ac-vKiTpKS3Ayivec1BO6d1j5)\nWorkspace: other (ac-other)\n",
     "unrecognized output ak-sensitive-test",
 ])
 def test_wrong_or_unverifiable_authenticated_identity_fails_without_echoing_metadata(output):
@@ -72,7 +72,7 @@ def test_wrong_or_unverifiable_authenticated_identity_fails_without_echoing_meta
         return SimpleNamespace(returncode=0, stdout=output)
 
     with pytest.raises(ValueError, match="authenticated Modal workspace") as error:
-        targets.verify_authenticated_workspace("transilience", values={}, run=run)
+        targets.verify_authenticated_workspace("transilience-dev", values={}, run=run)
     assert "ak-sensitive-test" not in str(error.value)
 
 
@@ -85,7 +85,7 @@ def test_service_user_token_ownership_and_timeout_fail_closed_without_profile_or
 
     with pytest.raises(ValueError, match="authenticated Modal workspace") as error:
         targets.verify_authenticated_workspace(
-            "transilience", values={"GITHUB_ACTIONS": "true"}, run=run,
+            "transilience-dev", values={"GITHUB_ACTIONS": "true"}, run=run,
         )
     assert calls[0][0] == ["modal", "token", "info"]
     assert "as-sensitive-test" not in str(error.value)
@@ -110,7 +110,7 @@ def test_actions_identity_failure_emits_only_a_fixed_diagnostic(
 
     with pytest.raises(ValueError, match="authenticated Modal workspace"):
         targets.verify_authenticated_workspace(
-            "transilience", values={"GITHUB_ACTIONS": "true"}, run=run,
+            "transilience-dev", values={"GITHUB_ACTIONS": "true"}, run=run,
         )
     captured = capsys.readouterr()
     assert captured.out == ""

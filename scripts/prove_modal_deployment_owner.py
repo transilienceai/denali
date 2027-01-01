@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bounded source-owner proof for ordinary Denali releases after migration cancellation."""
+"""Bounded proof that the one owning workspace is the target of a Denali release."""
 
 from __future__ import annotations
 
@@ -14,7 +14,8 @@ from modal_deployment_tags import parse_deployment_tag
 from modal_deployment_targets import deployment_target, verify_authenticated_workspace
 
 LIMIT = 4 * 1024 * 1024
-SOURCE = "transilience"
+OWNER = "transilience-dev"
+FIRST_DEPLOYMENT = "DENALI_FIRST_DEPLOYMENT_WORKSPACE"
 PROFILE_OVERRIDES = (
     "MODAL_TOKEN_ID",
     "MODAL_TOKEN_SECRET",
@@ -58,7 +59,7 @@ class Access:
                 values.pop(name, None)
         if self.values.get("GITHUB_ACTIONS") == "true":
             if not all(selected):
-                raise DeploymentProofError("source workspace deployment credentials are required")
+                raise DeploymentProofError("workspace deployment credentials are required")
             values.update(MODAL_TOKEN_ID=selected[0], MODAL_TOKEN_SECRET=selected[1])
         return {**values, "NO_COLOR": "1", "TERM": "dumb", "COLUMNS": "500"}
 
@@ -67,9 +68,9 @@ class Access:
         values = self.credentials()
         if self.values.get("GITHUB_ACTIONS") != "true":
             if python:
-                values["MODAL_PROFILE"] = SOURCE
+                values["MODAL_PROFILE"] = OWNER
             else:
-                command.extend(["--profile", SOURCE])
+                command.extend(["--profile", OWNER])
         try:
             result = self.run(
                 command, capture_output=True, text=True, timeout=25, check=False, env=values
@@ -78,13 +79,13 @@ class Access:
                 raise ValueError
             return json.loads(result.stdout)
         except Exception:
-            raise DeploymentProofError("bounded source ownership metadata is unavailable") from None
+            raise DeploymentProofError("bounded ownership metadata is unavailable") from None
 
     def authenticate(self):
         try:
-            verify_authenticated_workspace(SOURCE, values=self.credentials(), run=self.run)
+            verify_authenticated_workspace(OWNER, values=self.credentials(), run=self.run)
         except Exception:
-            raise DeploymentProofError("actual source workspace ownership is unverified") from None
+            raise DeploymentProofError("actual workspace ownership is unverified") from None
 
     def current_app(self):
         target = deployment_target(self.environment)
@@ -96,10 +97,10 @@ class Access:
             or len(rows) > 2000
             or any(not isinstance(row, dict) for row in rows)
         ):
-            raise DeploymentProofError("source application ownership metadata is unsupported")
+            raise DeploymentProofError("application ownership metadata is unsupported")
         matches = [row for row in rows if row.get("description") == target["app"]]
         if len(matches) > 50:
-            raise DeploymentProofError("source application ownership metadata exceeds its budget")
+            raise DeploymentProofError("application ownership metadata exceeds its budget")
         deployed, identifiers = [], set()
         for row in matches:
             identifier = row.get("app_id")
@@ -107,7 +108,7 @@ class Access:
                 re.fullmatch(r"ap-[A-Za-z0-9]+", str(identifier)) is None
                 or identifier in identifiers
             ):
-                raise DeploymentProofError("source application identifier is unavailable")
+                raise DeploymentProofError("application identifier is unavailable")
             identifiers.add(identifier)
             info = self.call(
                 ["app", "info", identifier, "--env", target["modal_environment"], "--json"]
@@ -118,11 +119,15 @@ class Access:
                 or info.get("description") != target["app"]
                 or info.get("lifecycle", {}).get("state") not in {"deployed", "stopped"}
             ):
-                raise DeploymentProofError("source application lifecycle is ambiguous")
+                raise DeploymentProofError("application lifecycle is ambiguous")
             if info["lifecycle"]["state"] == "deployed":
                 deployed.append(info)
+        # A first deployment into an empty environment has nothing to prove yet. Only
+        # the protected setting that names this workspace allows it; two never pass.
+        if not deployed and self.values.get(FIRST_DEPLOYMENT) == OWNER:
+            return None
         if len(deployed) != 1:
-            raise DeploymentProofError("a unique deployed source application is required")
+            raise DeploymentProofError("a unique deployed application is required")
         return deployed[0]
 
     def safety(self, info, fingerprint):
@@ -139,7 +144,7 @@ class Access:
                 "execution_mode",
                 "revision",
             }
-            or identity.get("workspace") != SOURCE
+            or identity.get("workspace") != OWNER
             or identity.get("environment") != target["modal_environment"]
             or identity.get("app") != target["app"]
             or re.fullmatch(r"[0-9a-f]{40}", str(identity.get("revision", ""))) is None
@@ -149,7 +154,7 @@ class Access:
             or value.get("database_fingerprint") != fingerprint
             or value.get("clerk_environment") != self.environment
         ):
-            raise DeploymentProofError("source runtime identity or database fence is unverified")
+            raise DeploymentProofError("runtime identity or database fence is unverified")
         history = self.call(
             ["app", "history", info["app_id"], "--env", target["modal_environment"], "--json"]
         )
@@ -161,7 +166,7 @@ class Access:
             or type(version) is not int
             or version < 1
         ):
-            raise DeploymentProofError("source deployment history is unavailable")
+            raise DeploymentProofError("deployment history is unavailable")
         current = [
             row
             for row in history
@@ -184,37 +189,42 @@ class Access:
                 raise ValueError
         except Exception:
             raise DeploymentProofError(
-                "source deployment revision is not reviewed history"
+                "deployment revision is not reviewed history"
             ) from None
         return identity
 
 
 def prove_normal_deployment(environment, desired_workspace, mode, values=None, *, run=None):
     values = dict(os.environ if values is None else values)
-    if desired_workspace != SOURCE:
+    if desired_workspace != OWNER:
         raise DeploymentProofError(
-            "workspace migration was cancelled; only transilience may deploy"
+            "only the transilience-dev workspace may deploy Denali"
         )
     deployment_target(environment)
     allowed = {"active"} if environment == "production" else {"active", "standby"}
-    if mode not in allowed or values.get("DENALI_ACTIVE_MODAL_WORKSPACE", SOURCE) != SOURCE:
-        raise DeploymentProofError("normal deployment mode or source owner differs")
+    if mode not in allowed or values.get("DENALI_ACTIVE_MODAL_WORKSPACE", OWNER) != OWNER:
+        raise DeploymentProofError("normal deployment mode or owner differs")
     fingerprint = values.get("DENALI_DEPLOYMENT_DATABASE_FINGERPRINT", "")
     if re.fullmatch(r"[0-9a-f]{64}", fingerprint) is None:
         raise DeploymentProofError("normal deployment requires the protected database pin")
     access = Access(environment, values, run=run)
     access.authenticate()
     current = access.current_app()
-    identity = access.safety(current, fingerprint)
-    if identity["execution_mode"] not in allowed:
-        raise DeploymentProofError("current source execution mode needs operator review")
+    first = current is None
+    # The deployment itself still checks the database pin before it changes any schema.
+    identity = (
+        {"revision": None, "execution_mode": None} if first else access.safety(current, fingerprint)
+    )
+    if not first and identity["execution_mode"] not in allowed:
+        raise DeploymentProofError("current execution mode needs operator review")
     return {
         "protocol": 1,
-        "workspace": SOURCE,
+        "workspace": OWNER,
         "environment": environment,
         "current_revision": identity["revision"],
         "current_mode": identity["execution_mode"],
         "requested_mode": mode,
+        "first_deployment": first,
         "database_fingerprint": fingerprint,
     }
 
@@ -222,7 +232,7 @@ def prove_normal_deployment(environment, desired_workspace, mode, values=None, *
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--environment", choices=("production", "development"), required=True)
-    parser.add_argument("--workspace", choices=(SOURCE,), required=True)
+    parser.add_argument("--workspace", choices=(OWNER,), required=True)
     parser.add_argument("--execution-mode", choices=("active", "standby"), required=True)
     options = parser.parse_args()
     try:
@@ -239,7 +249,7 @@ def main():
         return 0
     except Exception:
         print(
-            "Source deployment ownership proof failed; inspect source metadata before retry.",
+            "Deployment ownership proof failed; inspect deployment metadata before retry.",
             file=sys.stderr,
         )
         return 1

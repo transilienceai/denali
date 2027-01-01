@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "product": "denali",
+  "change": "no_external_change",
+  "reason": "Move the hosted API and workers to the Modal workspace transilience-dev. The routing manifest, protected release checks and deployment identity name the new workspace, and an explicit protected setting allows a first deployment into an empty environment. No API operation, request or response, authentication step, permission, tenant data, connection or provider grant changes.",
+  "capabilities": [],
+  "contract_files": [],
+  "documentation_files": [],
+  "test_files": [],
+  "cli": {
+    "impact": "none",
+    "reason": "No CLI command, login scope, token shape or response schema changes."
+  },
+  "gateway": {
+    "impact": "none",
+    "reason": "Capability operations and authorization are unchanged. The direct production API origin in Platform's configuration changes with the workspace and is updated as a separate operator step."
+  }
+}

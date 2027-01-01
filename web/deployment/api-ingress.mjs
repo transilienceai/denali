@@ -11,7 +11,7 @@ const environments = {
 export function apiIngressRewrite(environment = process.env) {
   const target = environment.VERCEL_TARGET_ENV || environment.VERCEL_ENV || "development";
   if (!Object.hasOwn(environments, target)) throw new Error("Unsupported Denali Vercel target environment");
-  const workspace = environment.DENALI_MODAL_WORKSPACE ?? "transilience";
+  const workspace = environment.DENALI_MODAL_WORKSPACE ?? "transilience-dev";
   const targets = deploymentTargets.environments[environments[target]].targets;
   if (!Object.hasOwn(targets, workspace)) throw new Error("Unsupported Denali Modal workspace");
   const selected = targets[workspace];

@@ -33,7 +33,7 @@ def response(status, value, *, content_type="application/json", authenticate="")
     return ingress.Response(status, content_type, json.dumps(value).encode(), authenticate)
 
 
-def healthy_responses(*, development=False, workspace="transilience", execution_mode="active"):
+def healthy_responses(*, development=False, workspace="transilience-dev", execution_mode="active"):
     identity = ingress.deployment_identity(
         "development" if development else "production", workspace, execution_mode, SHA,
     )
@@ -54,7 +54,7 @@ def healthy_responses(*, development=False, workspace="transilience", execution_
 
 
 def run_check(
-    responses=None, *, development=False, values=None, workspace="transilience",
+    responses=None, *, development=False, values=None, workspace="transilience-dev",
     execution_mode="active",
 ):
     environment = "development" if development else "production"
@@ -112,7 +112,7 @@ def test_missing_or_malformed_transport_credentials_fail_before_network(bad_valu
     ("https://other.modal.run", ingress.ORIGINS["production"][1]),
     (ingress.ORIGINS["production"][0], "https://other.example"),
     (ingress.ORIGINS["development"][0], ingress.ORIGINS["development"][1]),
-    ("https://user:pass@transilience-denali-prod--denali-production-api.modal.run", "https://denali.transilience.cloud"),
+    ("https://user:pass@transilience-dev-denali-prod--denali-production-api.modal.run", "https://denali.transilience.cloud"),
 ])
 def test_unreviewed_origin_never_receives_transport_credentials(modal, web):
     calls = []
@@ -342,7 +342,7 @@ def test_readiness_failure_is_bounded_and_does_not_retry_timeouts():
 
 
 def test_health_acceptance_requires_consecutive_exact_revision_samples():
-    identity = ingress.deployment_identity("production", "transilience", "active", SHA)
+    identity = ingress.deployment_identity("production", "transilience-dev", "active", SHA)
     current = response(200, {"status": "ready", "deployment": identity})
     stale = response(200, {
         "status": "ready",
@@ -492,7 +492,7 @@ def test_protected_workflows_preserve_only_source_transport_credentials(deployme
                  "MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"):
         assert environment[name] == "${{ secrets." + name + " }}"
     assert not any("TRANSILIENCE_DEV" in name or "MIGRATION" in name for name in environment)
-    assert environment["DENALI_DEPLOYMENT_WORKSPACE"] == "transilience"
+    assert environment["DENALI_DEPLOYMENT_WORKSPACE"] == "transilience-dev"
 
 
 @pytest.mark.parametrize("development", [False, True])
@@ -501,11 +501,11 @@ def test_fenced_source_checks_never_claim_public_traffic_acceptance(
     development, execution_mode,
 ):
     results, calls = run_check(
-        development=development, workspace="transilience",
+        development=development, workspace="transilience-dev",
         execution_mode=execution_mode, values=VALUES,
     )
     expected_target = ingress.deployment_target(
-        "development" if development else "production", "transilience",
+        "development" if development else "production", "transilience-dev",
     )
     assert all(call[0] == expected_target["modal_origin"] for call in calls)
     assert len(calls) == (4 if development else 3)
@@ -519,11 +519,11 @@ def test_fenced_source_checks_never_claim_public_traffic_acceptance(
 def test_retired_workspace_cannot_use_source_transport_credentials():
     with pytest.raises(ingress.SmokeFailure, match="unreviewed ingress"):
         ingress.configuration("production", *ingress.ORIGINS["production"], VALUES,
-                              workspace="transilience-dev")
+                              workspace="transilience")
 
 
 @pytest.mark.parametrize("field,value", [
-    ("workspace", "transilience-dev"),
+    ("workspace", "transilience"),
     ("environment", "denali-dev"),
     ("app", "denali-dev"),
     ("execution_mode", "standby"),
@@ -532,7 +532,7 @@ def test_retired_workspace_cannot_use_source_transport_credentials():
 @pytest.mark.parametrize("health_index", [1, 3])
 def test_healthy_wrong_backend_or_execution_mode_does_not_prove_cutover(field, value, health_index):
     responses = healthy_responses()
-    identity = ingress.deployment_identity("production", "transilience", "active", SHA)
+    identity = ingress.deployment_identity("production", "transilience-dev", "active", SHA)
     replacement = response(200, {
         "status": "ready", "deployment": {**identity, field: value},
     })
@@ -555,7 +555,7 @@ def test_missing_identity_and_unpinned_revision_fail_closed_before_acceptance():
 
 def test_rolling_deployment_waits_boundedly_for_matching_revision_before_acceptance():
     expected = healthy_responses()
-    old_identity = ingress.deployment_identity("production", "transilience", "active", "b" * 40)
+    old_identity = ingress.deployment_identity("production", "transilience-dev", "active", "b" * 40)
     old_health = response(200, {"status": "ready", "deployment": old_identity})
     responses = iter([expected[0], old_health, *expected[1:3], old_health, *expected[3:]])
     waits = []

@@ -4,14 +4,11 @@ This is the operator and coding-agent runbook for Denali's shared hosted develop
 Use it for Vercel previews, the stable development domain, authentication failures, Modal
 development deployment, and Neon development data. It does not authorize a production change.
 
-The proposed workspace move was cancelled. Denali stays in `transilience`.
-The source development App is currently standby. The main cleanup PR does not
-push `dev` or start development work. After production acceptance, use a separate
-reviewed main-to-dev promotion to install the same source-only release guards
-while keeping standby. The protected `DENALI_DEVELOPMENT_EXECUTION_MODE`
-selector remains standby and defaults to standby when missing. Resuming active
-development requires a separately approved configuration/release operation.
-See the [cancellation record](modal-workspace-migration.md).
+The App runs in the Modal workspace `transilience-dev`, in its own Modal environment
+with its own Secrets. The protected `DENALI_DEVELOPMENT_EXECUTION_MODE` selects `active`
+or `standby` and defaults to standby when missing. See
+[Denali's Modal workspace](modal-workspace-migration.md), including the one setting that
+a first deployment into an empty environment needs.
 
 ## Live environment contract
 
@@ -23,7 +20,7 @@ See the [cancellation record](modal-workspace-migration.md).
 | Clerk | Transilience development instance |
 | Modal environment/app/core Secret | `denali-dev` / `denali-dev` / `denali-dev` |
 | Modal provider Secret | `denali-github-provider` in `denali-dev` |
-| Stable Modal API origin | `https://transilience-denali-dev--denali-dev-api.modal.run` |
+| Stable Modal API origin | `https://transilience-dev-denali-dev--denali-dev-api.modal.run` |
 | Neon | Isolated `denali-dev` branch/database |
 
 The request path remains browser -> Vercel -> same-origin `/api/*` rewrite -> Modal FastAPI ->
@@ -34,7 +31,7 @@ Vercel requires these public values for Preview and the custom `denali-dev` envi
 
 ```text
 VITE_CLERK_PUBLISHABLE_KEY=<matching Clerk development pk_test_... key>
-MODAL_API_ORIGIN=https://transilience-denali-dev--denali-dev-api.modal.run
+MODAL_API_ORIGIN=https://transilience-dev-denali-dev--denali-dev-api.modal.run
 ```
 
 Authenticated Modal ingress additionally requires an isolated development
