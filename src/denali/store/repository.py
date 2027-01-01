@@ -837,6 +837,21 @@ class PostgresInventoryRepository:
         assert row is not None
         return str(row[0])
 
+    def existing_tenant(self, clerk_organization_id: str) -> str | None:
+        """Like resolve_tenant, for an organization that already has a tenant. Creates none."""
+
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                UPDATE denali_tenant
+                SET last_seen_at = now()
+                WHERE clerk_organization_id = %s
+                RETURNING id
+                """,
+                (clerk_organization_id,),
+            ).fetchone()
+        return str(row[0]) if row is not None else None
+
     def lookup_tenant(self, clerk_organization_id: str) -> str | None:
         """Read an existing mapping without creating a tenant for machine traffic."""
 

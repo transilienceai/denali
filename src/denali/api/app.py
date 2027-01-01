@@ -79,6 +79,7 @@ from denali.api.runtime_evidence import (
 )
 from denali.api.shared_azure_repos import register_shared_azure_repos_routes
 from denali.api.validation import run_durable_validation_job
+from denali.api.workspace_creators import ClerkWorkspaceCreatorCheck, WorkspaceCreatorCheck
 from denali.behavioral_runtime import (
     DEFAULT_MODEL,
     DEFAULT_MODEL_REVISION,
@@ -220,6 +221,8 @@ class InventoryReader(Protocol):
     def ingest_findings(self, tenant_id: str, batch: FindingBatch) -> dict[str, int]: ...
 
     def resolve_tenant(self, clerk_organization_id: str) -> str: ...
+
+    def existing_tenant(self, clerk_organization_id: str) -> str | None: ...
 
     def create_connection(
         self,
@@ -1422,6 +1425,7 @@ def create_app(
     results_gateway_verifier: GatewayVerifier | None = None,
     gateway_membership_checker: MembershipChecker | None = None,
     clerk_organization_admin: ClerkOrganizationAdmin | None = None,
+    workspace_creator_check: WorkspaceCreatorCheck | None = None,
     validation_dispatcher: Callable[[str], str | None] | None = None,
     collection_dispatcher: Callable[[str], str | None] | None = None,
     vulnerability_import_dispatcher: Callable[[str], str | None] | None = None,
@@ -1477,6 +1481,11 @@ def create_app(
         and os.environ.get("CLERK_SECRET_KEY")
     ):
         configured_clerk_organization_admin = ClerkBackendOrganizationAdmin.from_environment()
+    configured_workspace_creator_check = workspace_creator_check
+    if configured_workspace_creator_check is None and configured_auth_mode == "clerk":
+        # Missing only where a test brings its own authenticator: Clerk's needs the same key.
+        if secret_key := os.environ.get("CLERK_SECRET_KEY", "").strip():
+            configured_workspace_creator_check = ClerkWorkspaceCreatorCheck(secret_key)
     configured_launcher = cloudformation_launcher or _cloudformation_launcher_from_environment()
     configured_azure_launcher = azure_setup_launcher or _azure_setup_launcher_from_environment()
     configured_entra_client = entra_consent_client or _entra_consent_client_from_environment()
@@ -1550,6 +1559,7 @@ def create_app(
         )
         app.state.resource_write_dispatcher = resource_write_dispatcher
         app.state.clerk_organization_admin = configured_clerk_organization_admin
+        app.state.workspace_creator_check = configured_workspace_creator_check
         app.state.validation_dispatcher = validation_dispatcher
         app.state.collection_dispatcher = collection_dispatcher
         app.state.vulnerability_import_dispatcher = vulnerability_import_dispatcher
@@ -2038,7 +2048,25 @@ def create_app(
             return JSONResponse(
                 status_code=503, content={"detail": "tenant mapping is not configured"}
             )
-        tenant_id = await run_in_threadpool(resolve_tenant, identity.organization_id)
+        creator_check = request.app.state.workspace_creator_check
+        if creator_check is not None and configured_execution.mode != "canary":
+            try:
+                tenant_id = await run_in_threadpool(
+                    _enter_workspace, repo, creator_check, identity
+                )
+            except AuthorizationError as error:
+                return JSONResponse(
+                    status_code=403, content={"detail": str(error)},
+                    headers={"Cache-Control": "no-store"},
+                )
+            except _WorkspaceCheckUnavailable:
+                return JSONResponse(
+                    status_code=503,
+                    content={"detail": "Denali couldn't check this workspace. Try again shortly."},
+                    headers={"Cache-Control": "no-store"},
+                )
+        else:
+            tenant_id = await run_in_threadpool(resolve_tenant, identity.organization_id)
         if tenant_id is None:
             return JSONResponse(
                 status_code=404, content={"detail": "workspace is not provisioned"},
@@ -7662,6 +7690,32 @@ def _require_gateway_connection_job_ready(
     }[collection_kind]
     if not scopes & eligible_scopes:
         raise HTTPException(status_code=409, detail="connection has no selected collection scope")
+
+
+class _WorkspaceCheckUnavailable(RuntimeError):
+    """Clerk did not say who is asking, so nothing may be opened."""
+
+
+def _enter_workspace(
+    repo: InventoryReader, creator_check: WorkspaceCreatorCheck, identity: AuthContext
+) -> str:
+    """Open the organization's tenant. Only the team may do that for the first time."""
+    tenant_id = repo.existing_tenant(identity.organization_id)
+    if tenant_id is not None:
+        return tenant_id
+    try:
+        allowed = creator_check.may_create(identity.user_id)
+    except Exception as error:
+        logger.warning(
+            "workspace creator check failed", extra={"error_type": type(error).__name__}
+        )
+        raise _WorkspaceCheckUnavailable from None
+    if not allowed:
+        raise AuthorizationError(
+            "This workspace isn't open in Denali. Choose another workspace, or ask the "
+            "Transilience team to open this one."
+        )
+    return repo.resolve_tenant(identity.organization_id)
 
 
 def _clerk_admin_context(

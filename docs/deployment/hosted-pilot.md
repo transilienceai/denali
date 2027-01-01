@@ -53,7 +53,9 @@ Create a production Clerk application and:
 2. Retain the default `org:admin` and `org:member` roles.
 3. Restrict sign-up to invitations for the pilot.
 4. Add the final web origin to the allowed origins/authorized parties.
-5. Create pilot organizations and invite their users.
+5. Turn off "Allow new users to create organizations", and turn it on for the team's own accounts.
+   The team creates pilot organizations in Denali, which opens the workspace, and then invites
+   their users from the Members tab.
 
 For Clerk, the frontend receives only `VITE_CLERK_PUBLISHABLE_KEY`. Put `CLERK_SECRET_KEY`
 and `CLERK_AUTHORIZED_PARTIES` in the Modal secret. The Clerk SDK uses the backend key

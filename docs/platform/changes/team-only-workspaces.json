@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "product": "denali",
+  "change": "no_external_change",
+  "reason": "Only people with a verified transilience.ai or networkintelligence.ai address may open a Clerk Organization as a new Denali workspace, and the browser shows Create organization to them only and keeps them in Denali afterwards. Existing workspaces, their members and every response schema stay as they are.",
+  "capabilities": [],
+  "contract_files": [],
+  "documentation_files": [],
+  "test_files": [],
+  "cli": {
+    "impact": "none",
+    "reason": "No CLI command, machine permission, token shape, receiver route or response schema changes; machine traffic already resolves existing workspaces only."
+  },
+  "gateway": {
+    "impact": "none",
+    "reason": "No Platform broker or gateway method changes; the gateway never created a Denali tenant and still looks up an existing one."
+  }
+}
