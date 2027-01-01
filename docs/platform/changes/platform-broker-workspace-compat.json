@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "product": "denali",
+  "change": "no_external_change",
+  "reason": "Allow a reviewed same-environment Platform broker switch with an independently pinned destination proxy and source rollback. Keep the existing Clerk pilot, callback paths, provider grants and native connections. This release does not switch an origin.",
+  "capabilities": [],
+  "contract_files": [],
+  "documentation_files": [],
+  "test_files": [],
+  "cli": {
+    "impact": "none",
+    "reason": "Denali's private outbound transport changes no client command, result shape, scope or login flow."
+  },
+  "gateway": {
+    "impact": "none",
+    "reason": "Existing public tools, product receivers, authorization and lease contracts are unchanged. Inbound results transport is tracked separately by Platform."
+  }
+}

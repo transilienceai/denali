@@ -41,3 +41,51 @@ Provider callback metadata accepts the exact same-environment gateway
 the original fixed callback path. The fixed legacy broker origin is retained
 for a coordinated rollout, while cross-environment or arbitrary hosts remain
 rejected. Product final-return URLs and their one-time state checks are unchanged.
+
+## Switch the Platform broker independently of Denali
+
+This changes only Denali's outbound connector and existing resource-lease
+transport. Keep Denali's own deployment workspace, ingress, execution mode,
+machine identity, provider flags, organization allowlist and data unchanged.
+Coordinate separate windows with the Denali release owner. The inbound
+Platform-to-Denali results receiver needs its own transport check.
+
+| Protected environment | Public deployment variable | Existing behavior if unset |
+| --- | --- | --- |
+| `denali-dev` | `DENALI_DEVELOPMENT_SHARED_CONNECTIONS_ORIGIN` | Use the original development broker. |
+| `production` | `DENALI_MODAL_SHARED_CONNECTIONS_ORIGIN` | Keep the bridge disabled if the allowlist and dependent flags are also off. An incomplete pilot fails closed. |
+
+1. Keep the running selector and original Secret while releasing compatibility.
+   Record the current public origin, deployment revision and rollback workflow.
+   Confirm the authorized organization can list existing shared connections.
+2. Read the exact HTTPS API origin from the reviewed Platform deployment in
+   `transilience-dev`. Verify the workspace, environment, application and API
+   function through Modal. Do not derive the destination from the old URL or
+   from the synthetic labels in tests. Stop if its format is outside the
+   environment-specific validation in `src/denali/platform_broker.py`.
+3. In the active Denali Modal environment, provision the separate
+   `denali-platform-target-modal-proxy` Secret. Put the exact API origin in
+   `DENALI_PLATFORM_TARGET_MODAL_PROXY_ORIGIN` and a fresh, destination-scoped
+   Denali outbound pair in `DENALI_PLATFORM_TARGET_MODAL_PROXY_KEY` and
+   `DENALI_PLATFORM_TARGET_MODAL_PROXY_SECRET`. Never reuse the source or web
+   ingress credential. Do not set any other fields in this Secret.
+4. Rehearse in development when it is available. Keep standby intact. For
+   production, verify the current pilot org and schedule a separate approved
+   window. Finish outstanding setup callbacks and in-flight work before switching.
+   Validation and collection leases can run for 45 minutes. Time both protected
+   deployments, including rollback, before committing to a maintenance budget.
+5. Set the matching protected public variable to the exact API origin, without
+   path or trailing slash. Dispatch the protected workflow against the current
+   reviewed branch tip. The script checks the workspace and environment host
+   pattern. The configuration step checks the independent Secret pin and pair
+   before migration. Only the selected proxy Secret mounts. No client follows
+   redirects or retries against a different broker.
+6. Verify anonymous denial, a signed-in shared connection list for the
+   approved org, denied cross-org access, existing native status and gateway
+   results. Check callback metadata with fixtures using the selected broker
+   or its matching public gateway. Never start a provider operation to verify
+   transport. The AWS probe is a separate opt-in development action.
+7. On failure, keep new work paused. Restore the previous protected origin,
+   dispatch the protected workflow on the reviewed branch tip and repeat the
+   read checks. Keep both Secret bundles until the rollback period ends.
+   Reconcile any uncertain requests without replaying them.

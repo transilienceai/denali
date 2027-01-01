@@ -78,9 +78,13 @@ separately from the platform's global connection lifecycle.
 
 Before the Denali backend PR is reviewed and deployed, the isolated one-off
 `scripts/verify_shared_aws_dev.py` Modal runner can exercise the same lease and
-read implementation against the pilot binding. It mounts only the existing
-Denali development core Secret and a public origin configuration object; it
-does not replace the shared `denali-dev` API.
+read implementation against the pilot binding. It mounts the development
+core Secret, public broker origin and its environment-local [proxy
+Secret](platform-modal-proxy-auth.md). Use the reviewed checkout with
+`PYTHONPATH=src` and the same `DENALI_MODAL_SHARED_CONNECTIONS_ORIGIN` as the
+development deployment. With the selector omitted, it uses the original dev
+broker. Running this probe requires separate approval for a provider read.
+It does not replace the shared `denali-dev` API.
 The pilot role exists and its successful bounded read returns only a pass state
 and sample count; no temporary credentials or agent identifiers are returned.
 

@@ -119,8 +119,7 @@ if [[ "${DENALI_PLATFORM_GOOGLE_WORKSPACE_ENABLED}" == "true" \
   exit 2
 fi
 if [[ -n "${shared_origin}" || -n "${allowed_orgs}" ]]; then
-  if [[ "${shared_origin}" != "https://transilience-transilience-platform-prod--transilience-pl-8a9ce7.modal.run" \
-    || "${allowed_orgs}" != "org_3K8emWY2vMAQDvm9UaMlZBnrjVt" ]]; then
+  if [[ "${allowed_orgs}" != "org_3K8emWY2vMAQDvm9UaMlZBnrjVt" ]] || ! python3 -m denali.platform_broker; then
     echo "Refusing shared-connector activation outside the reviewed production pilot." >&2
     exit 2
   fi
