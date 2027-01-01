@@ -12,12 +12,14 @@ ROOT = Path(__file__).parents[1]
 
 def test_shared_proxy_secret_graph_matches_remote_reimport(monkeypatch):
     origin = "https://transilience-transilience-platform-dev--transilience-pla-73050c.modal.run"
+    monkeypatch.setenv("DENALI_MODAL_APP_NAME", "denali-dev")
     monkeypatch.setenv("DENALI_MODAL_SHARED_CONNECTIONS_ORIGIN", origin)
     local = runpy.run_path(str(ROOT / "modal_app.py"))
     assert len(local["runtime_secrets"]) == 4
     assert local["runtime_secrets"][-1].name == "denali-platform-modal-proxy"
     monkeypatch.delenv("DENALI_MODAL_SHARED_CONNECTIONS_ORIGIN")
     monkeypatch.setenv("DENALI_PLATFORM_CONNECTIONS_ORIGIN", origin)
+    monkeypatch.setenv("MODAL_ENVIRONMENT", "denali-dev")
     monkeypatch.setenv("MODAL_IS_REMOTE", "1")
     remote = runpy.run_path(str(ROOT / "modal_app.py"))
     assert len(remote["runtime_secrets"]) == 4

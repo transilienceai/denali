@@ -10,6 +10,7 @@ import modal
 
 from denali.deployment_execution import DeploymentExecution
 from denali.native_connection_settings_config import native_enrollment
+from denali.platform_broker import deployment_route, proxy_pair
 from denali.worker_limits import (
     BEHAVIOR_WORKER_TIMEOUT_SECONDS,
     COLLECTION_WORKER_TIMEOUT_SECONDS,
@@ -84,7 +85,7 @@ image = (
 # also import the API module, so they need this public origin alongside the
 # machine key in the core Modal Secret even though only the API calls it.
 shared_connections_origin = os.environ.get("DENALI_MODAL_SHARED_CONNECTIONS_ORIGIN")
-if shared_connections_origin is None and os.environ.get("MODAL_IS_REMOTE") == "1":
+if os.environ.get("MODAL_IS_REMOTE") == "1":
     shared_connections_origin = os.environ.get("DENALI_PLATFORM_CONNECTIONS_ORIGIN")
 shared_connections_allowed_org_ids = os.environ.get("DENALI_PLATFORM_ALLOWED_CLERK_ORG_IDS")
 runtime_evidence_bucket = os.environ.get("DENALI_RUNTIME_EVIDENCE_BUCKET", "").strip()
@@ -133,9 +134,9 @@ runtime_secrets = [
     modal.Secret.from_dict(shared_connections_config),
 ]
 if shared_connections_origin:
+    broker_route = deployment_route(shared_connections_origin, execution.environment)
     runtime_secrets.append(modal.Secret.from_name(
-        "denali-platform-modal-proxy",
-        required_keys=["DENALI_PLATFORM_MODAL_PROXY_KEY", "DENALI_PLATFORM_MODAL_PROXY_SECRET"],
+        broker_route.proxy_secret, required_keys=broker_route.proxy_fields,
     ))
 shared_connections_secrets = runtime_secrets
 shasta_bridge_secrets = [
@@ -1272,6 +1273,14 @@ def configuration_status(required_groups: str = "core") -> None:
         require_configuration,
         require_production_clerk_keys,
     )
+
+    if shared_connections_origin:
+        from denali.integrations.shared_connections_client import shared_modal_proxy_headers
+
+        # Check the protected selector against the mounted credential before migrations.
+        shared_modal_proxy_headers(
+            shared_connections_origin, *proxy_pair(shared_connections_origin),
+        )
 
     report = configuration_report(os.environ)
     for group, missing in report.items():

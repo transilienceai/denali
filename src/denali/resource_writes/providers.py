@@ -14,6 +14,7 @@ from urllib.parse import quote, urlsplit
 import httpx
 
 from denali.integrations.shared_connections_client import shared_modal_proxy_headers
+from denali.platform_broker import proxy_pair
 from denali.resource_writes.observability import observe_dependency
 from denali.resource_writes.templates import (
     RemediationError,
@@ -48,12 +49,14 @@ class PlatformWriteLeases:
 
     @classmethod
     def from_environment(cls):
+        origin = os.environ.get("DENALI_PLATFORM_CONNECTIONS_ORIGIN", "")
+        proxy_key, proxy_secret = proxy_pair(origin)
         return cls(
-            os.environ.get("DENALI_PLATFORM_CONNECTIONS_ORIGIN", ""),
+            origin,
             os.environ.get("DENALI_PLATFORM_MACHINE_SECRET_KEY", ""),
             os.environ.get("DENALI_PLATFORM_RESOURCE_WRITE_RECEIVER_MACHINE_ID", ""),
-            modal_proxy_key=os.environ.get("DENALI_PLATFORM_MODAL_PROXY_KEY", ""),
-            modal_proxy_secret=os.environ.get("DENALI_PLATFORM_MODAL_PROXY_SECRET", ""),
+            modal_proxy_key=proxy_key,
+            modal_proxy_secret=proxy_secret,
         )
 
     def _lease_token(self, claims: dict[str, Any]) -> str:

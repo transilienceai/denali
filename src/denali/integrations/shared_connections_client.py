@@ -11,49 +11,28 @@ import threading
 import time
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlsplit
 
 import httpx
 from clerk_backend_api import Clerk
 from clerk_backend_api.models import ClerkBaseError
 
 from denali.integrations.clerk_connection_settings import ConnectionSettingsUnavailable
+from denali.platform_broker import proxy_pair, runtime_route
 
 _LOGGER = logging.getLogger(__name__)
 _BOUNDED_RPC_SLOTS = threading.BoundedSemaphore(8)
 _BOUNDED_RPC_SECONDS = 60
-_BROKER_ORIGINS = frozenset({
-    "https://transilience-transilience-platform-dev--transilience-pla-73050c.modal.run",
-    "https://transilience-transilience-platform-prod--transilience-pl-8a9ce7.modal.run",
-})
-_CALLBACK_GATEWAYS = {
-    "https://transilience-transilience-platform-dev--transilience-pla-73050c.modal.run":
-        "https://mcp-dev.transilience.cloud",
-    "https://transilience-transilience-platform-prod--transilience-pl-8a9ce7.modal.run":
-        "https://mcp.transilience.cloud",
-}
 
 
 def shared_callback_origins(broker_origin: str) -> frozenset[str]:
-    """Same-environment callback gateways plus the fixed legacy broker host."""
-    gateway = _CALLBACK_GATEWAYS.get(broker_origin)
-    if gateway is None:
-        raise ValueError("shared callback requires a reviewed Platform origin")
-    return frozenset({broker_origin, gateway})
+    """Accept only the selected broker and its same-environment callback gateway."""
+    return frozenset({broker_origin, runtime_route(broker_origin).gateway})
 
 
 def shared_modal_proxy_headers(origin: str, key: str, secret: str) -> dict[str, str]:
-    if origin not in _BROKER_ORIGINS:
-        raise ValueError("shared connections origin must be a reviewed Platform origin")
-    environment = os.environ.get("MODAL_ENVIRONMENT", "")
-    expected = {
-        "denali-prod": "https://transilience-transilience-platform-prod--transilience-pl-8a9ce7.modal.run",
-        "denali-dev": "https://transilience-transilience-platform-dev--transilience-pla-73050c.modal.run",
-    }.get(environment)
-    if expected is None and (environment or os.environ.get("MODAL_IS_REMOTE") == "1"):
-        raise ValueError("shared connections require a recognized Modal environment")
-    if expected is not None and origin != expected:
-        raise ValueError("shared connections origin differs from the Modal environment")
+    route = runtime_route(origin)
+    if route.target and (key, secret) != proxy_pair(origin):
+        raise ValueError("shared connections target proxy credentials do not match deployment")
     if (not re.fullmatch(r"wk-[A-Za-z0-9_-]{1,256}", key)
             or not re.fullmatch(r"ws-[A-Za-z0-9_-]{1,256}", secret)):
         raise ValueError("Denali shared-connections Modal proxy credentials are required")
@@ -93,19 +72,6 @@ class SharedConnectionsClient:
         connection_settings_reader: Any | None = None,
         connection_settings_org_ids: frozenset[str] | None = None,
     ):
-        origin = origin.rstrip("/")
-        parsed = urlsplit(origin)
-        if (
-            parsed.scheme != "https"
-            or not parsed.netloc
-            or parsed.username
-            or parsed.password
-            or parsed.path
-            or parsed.query
-            or parsed.fragment
-            or origin not in _BROKER_ORIGINS
-        ):
-            raise ValueError("shared connections origin must be a reviewed Platform origin")
         if not machine_secret_key:
             raise ValueError("Denali shared-connections machine secret is required")
         self._origin = origin
@@ -165,11 +131,12 @@ class SharedConnectionsClient:
             raise ValueError(
                 "shared connections origin and machine secret must be configured together"
             )
+        proxy_key, proxy_secret = proxy_pair(origin)
         return cls(
             origin,
             key,
-            modal_proxy_key=os.environ.get("DENALI_PLATFORM_MODAL_PROXY_KEY", ""),
-            modal_proxy_secret=os.environ.get("DENALI_PLATFORM_MODAL_PROXY_SECRET", ""),
+            modal_proxy_key=proxy_key,
+            modal_proxy_secret=proxy_secret,
             allowed_clerk_org_ids=cls.allowed_org_ids_from_environment(),
             connection_settings_reader=(
                 cls._settings_reader_from_environment() if source == "clerk" else None

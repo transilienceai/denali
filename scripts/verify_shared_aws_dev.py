@@ -7,64 +7,54 @@ healthy. The function returns no Clerk token, STS credential, or AWS resource.
 from __future__ import annotations
 
 import os
-import sys
-from urllib.parse import urlsplit
 from uuid import UUID
 
 import modal
 
+from denali.platform_broker import SOURCE_ORIGINS, deployment_route
+
 PILOT_ORG_ID = "org_3Hb8Nbfbvw9OqO52pEEhoMjVuaV"
 app = modal.App("denali-shared-aws-probe-dev")
+if os.environ.get("MODAL_IS_REMOTE") == "1":
+    origin = os.environ["DENALI_PLATFORM_CONNECTIONS_ORIGIN"]
+else:
+    origin = os.environ.get("DENALI_MODAL_SHARED_CONNECTIONS_ORIGIN", SOURCE_ORIGINS["denali-dev"])
+route = deployment_route(origin, "denali-dev")
 image = (
     modal.Image.debian_slim(python_version="3.12")
     .pip_install("clerk-backend-api>=7,<8", "httpx>=0.28,<1", "boto3>=1.43.9,<2")
-    .add_local_file(
-        "src/denali/integrations/shared_connections_client.py",
-        remote_path="/opt/shared_connections_client.py",
-        copy=True,
-    )
-    .add_local_file(
-        "src/denali/integrations/shared_aws_probe.py",
-        remote_path="/opt/shared_aws_probe.py",
-        copy=True,
-    )
+    .env({"PYTHONPATH": "/opt"})
 )
+for module in (
+    "platform_broker",
+    "integrations/clerk_connection_settings",
+    "integrations/shared_connections_client",
+    "integrations/shared_aws_probe",
+):
+    image = image.add_local_file(
+        f"src/denali/{module}.py", remote_path=f"/opt/denali/{module}.py", copy=True,
+    )
 
 
 @app.function(
     image=image,
     secrets=[
         modal.Secret.from_name("denali-dev"),
-        modal.Secret.from_name("denali-platform-modal-proxy", required_keys=[
-            "DENALI_PLATFORM_MODAL_PROXY_KEY", "DENALI_PLATFORM_MODAL_PROXY_SECRET",
-        ]),
-        modal.Secret.from_dict({
-            "DENALI_PLATFORM_CONNECTIONS_ORIGIN":
-                "https://transilience-transilience-platform-dev--transilience-pla-73050c.modal.run"
-        }),
+        modal.Secret.from_name(route.proxy_secret, required_keys=route.proxy_fields),
+        modal.Secret.from_dict({"DENALI_PLATFORM_CONNECTIONS_ORIGIN": origin}),
     ],
     timeout=90,
 )
 def verify(connection_id: str, region: str) -> dict[str, object]:
-    sys.path.insert(0, "/opt")
-    from shared_aws_probe import probe_shared_bedrock_agents
-    from shared_connections_client import SharedConnectionsClient, SharedConnectionsError
+    from denali.integrations.shared_aws_probe import probe_shared_bedrock_agents
+    from denali.integrations.shared_connections_client import (
+        SharedConnectionsClient,
+        SharedConnectionsError,
+    )
 
     if os.environ.get("MODAL_ENVIRONMENT") != "denali-dev":
         raise RuntimeError("shared AWS smoke is restricted to Denali development")
     UUID(connection_id)
-    origin = os.environ.get("DENALI_PLATFORM_CONNECTIONS_ORIGIN", "")
-    parsed = urlsplit(origin)
-    if (
-        parsed.scheme != "https"
-        or not parsed.hostname
-        or not parsed.hostname.endswith(".modal.run")
-        or "transilience-platform-dev" not in parsed.hostname
-        or parsed.path
-        or parsed.query
-        or parsed.fragment
-    ):
-        raise RuntimeError("expected the isolated platform dev origin")
     client = SharedConnectionsClient.from_environment()
     if client is None:
         raise RuntimeError("Denali dev machine configuration is incomplete")
