@@ -71,7 +71,7 @@ def load_graph(monkeypatch, mode, *, publisher="false"):
     ("DENALI_DEPLOYMENT_EXECUTION_MODE", "Active"),
     ("DENALI_DEPLOYMENT_EXECUTION_MODE", ""),
     ("DENALI_DEPLOYMENT_WORKSPACE", "other-workspace"),
-    ("DENALI_DEPLOYMENT_WORKSPACE", "transilience-dev"),
+    ("DENALI_DEPLOYMENT_WORKSPACE", "transilience"),
     ("DENALI_DEPLOYMENT_ENVIRONMENT", "production"),
     ("DENALI_DEPLOYMENT_APP", "unreviewed-app"),
     ("DENALI_DEPLOYMENT_REVISION", "not-a-revision"),
@@ -102,7 +102,7 @@ def test_graph_identity_is_identical_on_remote_reimport(
     monkeypatch.setenv("DENALI_MODAL_APP_NAME", app)
     monkeypatch.setenv("DENALI_MODAL_SECRET_NAME", "test-core")
     monkeypatch.setenv("DENALI_MODAL_PROVIDER_SECRET_NAME", "test-provider")
-    monkeypatch.setenv("DENALI_DEPLOYMENT_WORKSPACE", "transilience")
+    monkeypatch.setenv("DENALI_DEPLOYMENT_WORKSPACE", "transilience-dev")
     monkeypatch.setenv("DENALI_DEPLOYMENT_DATABASE_FINGERPRINT", "b" * 64)
     monkeypatch.setenv("DENALI_DEPLOYMENT_REVISION", "a" * 40)
     monkeypatch.delenv("MODAL_ENVIRONMENT", raising=False)
@@ -135,7 +135,7 @@ def test_graph_identity_is_identical_on_remote_reimport(
         if callable(function) and isinstance(getattr(function, "options", None), dict):
             assert function.options["secrets"] == remote[name].options["secrets"]
     assert remote["execution"].public_identity() == {
-        "workspace": "transilience", "environment": environment, "app": app,
+        "workspace": "transilience-dev", "environment": environment, "app": app,
         "execution_mode": mode, "revision": "a" * 40,
     }
     assert ("native_connection_settings_tick" in remote) == (mode == "active")
@@ -432,7 +432,7 @@ def test_local_compose_ignores_hosted_standby_and_keeps_existing_health_contract
 
 @pytest.mark.parametrize("mode", ["active", "draining", "standby", "canary"])
 def test_canceled_destination_cannot_build_any_runtime_graph(monkeypatch, mode):
-    monkeypatch.setenv("DENALI_DEPLOYMENT_WORKSPACE", "transilience-dev")
+    monkeypatch.setenv("DENALI_DEPLOYMENT_WORKSPACE", "transilience")
     with pytest.raises(ValueError, match="workspace is invalid"):
         load_graph(monkeypatch, mode)
 
@@ -454,7 +454,7 @@ def test_migration_only_remote_operations_are_absent_but_source_identity_is_pres
     identity = graph["migration_execution_identity"]()
     database = graph["migration_database_identity"]()
     safety = graph["migration_runtime_safety"]()
-    assert identity["workspace"] == "transilience"
+    assert identity["workspace"] == "transilience-dev"
     assert identity["execution_mode"] == "standby"
     assert database["deployment"] == safety["identity"] == identity
     assert database["database_fingerprint"] == safety["database_fingerprint"]
@@ -476,7 +476,7 @@ def pinned_runtime_values():
     values = {
         "DENALI_DSN": "postgresql://reader:private-correct@host.example/database",
         "CLERK_SECRET_KEY": "sk_live_synthetic",
-        "DENALI_DEPLOYMENT_WORKSPACE": "transilience",
+        "DENALI_DEPLOYMENT_WORKSPACE": "transilience-dev",
         "DENALI_DEPLOYMENT_ENVIRONMENT": "denali-prod",
         "DENALI_DEPLOYMENT_APP": "denali-production",
         "MODAL_ENVIRONMENT": "denali-prod",
@@ -582,7 +582,7 @@ def schema_preparation_values():
             "postgresql://owner:migration-private@ep-dev.ap-south-1.aws.neon.tech/dev"
         ),
         "CLERK_SECRET_KEY": "sk_test_synthetic",
-        "DENALI_DEPLOYMENT_WORKSPACE": "transilience",
+        "DENALI_DEPLOYMENT_WORKSPACE": "transilience-dev",
         "DENALI_DEPLOYMENT_ENVIRONMENT": "denali-dev",
         "DENALI_DEPLOYMENT_APP": "denali-dev",
         "DENALI_DEPLOYMENT_EXECUTION_MODE": "active",

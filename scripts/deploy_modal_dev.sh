@@ -32,9 +32,9 @@ repository_root="$(git rev-parse --show-toplevel)"
 cd "${repository_root}"
 export PYTHONPATH="${repository_root}/src${PYTHONPATH:+:${PYTHONPATH}}"
 
-export DENALI_DEPLOYMENT_WORKSPACE="${DENALI_DEPLOYMENT_WORKSPACE-transilience}"
-if [[ "${DENALI_DEPLOYMENT_WORKSPACE}" != "transilience" ]]; then
-  echo "Workspace migration was cancelled; only transilience may deploy Denali." >&2
+export DENALI_DEPLOYMENT_WORKSPACE="${DENALI_DEPLOYMENT_WORKSPACE-transilience-dev}"
+if [[ "${DENALI_DEPLOYMENT_WORKSPACE}" != "transilience-dev" ]]; then
+  echo "Only the transilience-dev workspace may deploy Denali." >&2
   exit 2
 fi
 export DENALI_DEPLOYMENT_DATABASE_FINGERPRINT="${DENALI_DEPLOYMENT_DATABASE_FINGERPRINT:-${DENALI_ACTIVE_DATABASE_FINGERPRINT:-}}"

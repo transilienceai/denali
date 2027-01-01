@@ -17,11 +17,11 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 
 MANIFEST = Path(__file__).resolve().parents[1] / "web" / "deployment" / "modal-targets.json"
-WORKSPACES = ("transilience",)
+WORKSPACES = ("transilience-dev",)
 EXECUTION_MODES = ("active", "draining", "standby", "canary")
 
 
-def deployment_target(environment: str, workspace: str = "transilience") -> dict[str, str]:
+def deployment_target(environment: str, workspace: str = "transilience-dev") -> dict[str, str]:
     """Resolve a complete reviewed tuple, never an arbitrary destination URL."""
     if environment not in {"production", "development"} or workspace not in WORKSPACES:
         raise ValueError("unreviewed Denali deployment target")
@@ -89,7 +89,7 @@ def verify_authenticated_workspace(
 def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--environment", choices=("production", "development"), required=True)
-    parser.add_argument("--workspace", choices=WORKSPACES, default="transilience")
+    parser.add_argument("--workspace", choices=WORKSPACES, default="transilience-dev")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--verify-credentials", action="store_true")
     options = parser.parse_args(arguments)

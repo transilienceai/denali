@@ -1,120 +1,85 @@
-# Cancelled Modal workspace migration
+# Denali's Modal workspace
 
-The move from `transilience` to `transilience-dev` was cancelled on 2 December
-2026. **Denali remains in `transilience`.** Do not resume a transfer, handoff,
-lease cleanup, destination deployment or CLI/MCP routing change from the earlier
-plan. Historical implementation and reviews remain in Git history (PRs 134–142).
+Denali runs in the Modal workspace **`transilience-dev`**. It moved there from
+`transilience` at the end of 2026. An earlier attempt was cancelled on
+2 December 2026; its implementation and reviews remain in Git history
+(PRs 134–142).
 
-## Current release contract
+The workspace name says "dev", but it holds both environments. The Modal
+environment separates them, not the workspace:
 
-| Environment | Workspace | Modal environment / App | Normal mode |
-| --- | --- | --- | --- |
-| Production | `transilience` | `denali-prod` / `denali-production` | `active` |
-| Development | `transilience` | `denali-dev` / `denali-dev` | Protected configured mode, currently `standby` |
+| Environment | Modal environment / App | Core Secret | API origin | Mode |
+| --- | --- | --- | --- | --- |
+| Production | `denali-prod` / `denali-production` | `custom-secret` | `https://transilience-dev-denali-prod--denali-production-api.modal.run` | `active` |
+| Development | `denali-dev` / `denali-dev` | `denali-dev` | `https://transilience-dev-denali-dev--denali-dev-api.modal.run` | Protected `DENALI_DEVELOPMENT_EXECUTION_MODE`; `standby` when missing |
 
-The source development App stays in its existing standby state. This main PR
-neither pushes `dev` nor activates development producers. After production is
-accepted, a separate reviewed main-to-dev promotion must install the same
-source-only release guards while retaining standby. A future decision to
-resume ordinary active development requires separate explicit intent and an
-approved protected configuration/release operation. Missing development mode
-configuration defaults to standby.
+[`web/deployment/modal-targets.json`](../../web/deployment/modal-targets.json) is
+the one public list of these destinations. Release tooling and the Vercel rewrite
+read it, and both reject any other workspace, including the former one.
 
-The normal protected workflows accept only the exact reviewed branch SHA. Their
-workspace is fixed; they cannot select a destination, perform a handoff or enable
-canary/draining through dispatch inputs. Production always deploys active.
-Development accepts only active or standby from its protected configuration.
-Both retain their existing branch guards, complete verification gates,
-noncancelling deployment serialization, compact full-SHA tags and post-deploy
-transport/application smoke checks.
+## What a release proves
 
-The source-owner proof authenticates the actual Modal credential's workspace
-name and ID before reading App metadata. It requires exactly one deployed source
-App in the selected environment, checks its private runtime identity, Clerk
-production/development classification and protected database fingerprint, binds
-its exact current history tag to the reported revision/mode, and verifies that
-revision is an ancestor of the reviewed checkout. Wrong workspace, ambiguous
-ownership, malformed metadata or an unreviewed revision fails closed. No
-credential for the abandoned destination or an administration PAT is needed.
+The protected workflows accept only the exact reviewed branch SHA. Before a
+deployment they:
 
-## Configuration to retain
+1. authenticate the deployment token and compare its real workspace name and ID;
+2. require exactly one deployed App in the selected environment;
+3. check that App's runtime identity, Clerk environment and database fingerprint;
+4. match its current history tag to the reported revision and mode, and require
+   that revision to be an ancestor of the reviewed checkout.
 
-| Configuration | Use |
-| --- | --- |
-| `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET` | Existing source deployment authentication in each protected GitHub environment |
-| `DENALI_MODAL_API_PROXY_KEY`, `DENALI_MODAL_API_PROXY_SECRET` | Existing environment-specific source ingress; server-side Vercel rewrite and protected smoke checks only |
-| `DENALI_ACTIVE_DATABASE_FINGERPRINT` | Protected source database identity pin for each environment; continue to retain it |
-| `DENALI_DEVELOPMENT_EXECUTION_MODE` | Retain `standby` in the protected development environment until a separately approved change |
-| `MODAL_API_ORIGIN` | Existing source URL for the exact Vercel environment |
-| Existing public Clerk, analytics and connector feature configuration | Existing application behavior; do not replace it during cleanup |
+Wrong workspace, ambiguous ownership, malformed metadata or an unreviewed revision
+fails closed.
 
-`DENALI_ACTIVE_MODAL_WORKSPACE` is now obsolete: ordinary workflows pin the
-source directly. It can be removed after the cleanup release is accepted.
-An existing Vercel `DENALI_MODAL_WORKSPACE=transilience` remains compatible but
-is no longer a destination selector; any other value is rejected. The public
-routing manifest contains only the source tuple and source ingress references.
+### First deployment into an empty environment
 
-Destination `DENALI_TRANSILIENCE_DEV_*` copies and migration administration
-`DENALI_MIGRATION_*` credentials/configuration are not normal-release
-prerequisites. Resource/credential decommissioning remains an explicit operator
-operation with exact receipts and readback, separate from this code change.
-Never revoke or remove the source ingress pair, source deployment identity,
-source provider federation, core/provider Secrets or shared integration bindings
-as part of destination cleanup.
+An empty environment has no deployed App to prove, so step 2 refuses. For that one
+deployment, set the protected GitHub environment variable
+`DENALI_FIRST_DEPLOYMENT_WORKSPACE` to `transilience-dev`, and delete it once the
+deployment has passed. It is accepted only while no App is deployed there. The
+workspace, reviewed SHA and database fingerprint are still checked, and the
+fingerprint is verified again before any migration runs. While it is set, a stopped
+App can be deployed again without the proof above, so do not leave it in place.
 
-## Retired operator surfaces
+## Configuration
 
-The dedicated **Migrate Modal workspace** workflow is removed. These historical
-scripts are inert refusal stubs: `activate_modal_workspace.py`,
-`migrate_modal_workspace.py`, `modal_migration_preflight.py`,
-`provision_modal_migration.py` and `transfer_modal_migration_secrets.py`.
-They exit before reading input, credentials, files, environment metadata or
-remote resources; even `--apply` cannot run the former operation.
+| Configuration | Where | Use |
+| --- | --- | --- |
+| `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET` | Each protected GitHub environment | Deployment token of `transilience-dev` |
+| `DENALI_MODAL_API_PROXY_KEY`, `DENALI_MODAL_API_PROXY_SECRET` | The matching GitHub environment and Vercel target | Separate Modal proxy token for each environment |
+| `DENALI_ACTIVE_DATABASE_FINGERPRINT` | Each protected GitHub environment | Database identity pin |
+| `DENALI_DEVELOPMENT_EXECUTION_MODE` | GitHub `denali-dev` | `active` or `standby` |
+| `MODAL_API_ORIGIN` | Each Vercel target | Must equal the origin above, or the build fails |
 
-The runtime no longer publishes handoff snapshots, migration provider-probe
-manifests, stateless provider-probe selectors or migration job-expiry functions.
-Private unscheduled source diagnostics remain under their existing names to
-avoid a cosmetic contract change: `migration_execution_identity`,
+`DENALI_ACTIVE_MODAL_WORKSPACE` is obsolete. `DENALI_MODAL_WORKSPACE` in Vercel is
+optional; any value except `transilience-dev` fails the build.
+
+## Identities that name the workspace
+
+Modal's identity token carries the workspace ID, so these trust rules must name
+`transilience-dev` with the exact Modal environment and App:
+
+- the AWS role in `DENALI_MODAL_AWS_ROLE_ARN`;
+- the Google workload identity providers in `DENALI_GCP_WORKLOAD_IDENTITY_PROVIDER`
+  and `DENALI_GCP_NATIVE_WORKLOAD_IDENTITY_PROVIDER`, and the service accounts
+  behind them.
+
+Customers' own AWS roles and Google grants trust Denali's identities, not Modal, so
+a workspace change does not affect them. The Platform gateway calls the API origin
+directly and must use the origin above with its own proxy token. See the
+[capability receiver](capability-gateway.md).
+
+## Retired tools
+
+`activate_modal_workspace.py`, `migrate_modal_workspace.py`,
+`modal_migration_preflight.py`, `provision_modal_migration.py` and
+`transfer_modal_migration_secrets.py` refuse to run. `migration_execution_identity`,
 `migration_database_identity`, `migration_runtime_safety` and
-`migration_readiness_snapshot`. They read only identity or bounded preservation
-metadata; they cannot expire a lease, create a job, change settings or invoke
-providers. They are Modal-operator functions, not browser or public CLI/MCP APIs.
+`migration_readiness_snapshot` keep their names and stay read-only operator
+functions: they cannot change a job, a connection or a provider.
 
-The former migration table-fingerprint, diagnostic and expiry machinery is
-retired. Historical SQL migrations remain immutable. General tenant isolation,
-durable claims/timeouts, read-only repository behavior, deployment database
-pins, active/standby/canary fences and maintenance presentation are retained.
+## What a workspace change never touches
 
-## Data and authorization boundaries
-
-Production keeps its existing Neon database, Clerk production instance, tenant
-UUID mappings, saved connection IDs/configuration, provider identities, exact
-repository selections, jobs, checkpoints and retained evidence. This code change
-does not run validation/collection, fail or retry jobs, alter cloud grants,
-change GitHub permissions, disconnect/delete connections or migrate credentials.
-
-The path remains browser → Vercel same-origin `/api/*` → proxy-authenticated Modal
-FastAPI → Neon. Clerk remains the application authorization boundary. The
-unmerged keyless Vercel health experiment is abandoned; this cleanup adds no
-OIDC trust rule, bypass credential or new token-minting permission. Existing
-Vercel protection policy is an independent operator concern and is not weakened.
-CLI/MCP migration is cancelled along with the destination handoff; existing
-Platform receivers and consumer contracts remain unchanged.
-
-## Verification and release
-
-Run complete Python/PostgreSQL, Ruff, frontend tests/install/build, compilation,
-shell syntax and Platform delivery gates. Include proof that normal releases need
-only source credentials, reject the abandoned workspace, retain the database
-pin and preserve development standby. Test that every retired command refuses
-without importing Modal or accessing credentials/resources.
-
-Merge only after required checks and review, then use the existing protected
-production workflow for the exact merged SHA. Record source identity/revision,
-public health and Clerk-boundary smoke results. Then use a separate reviewed
-main-to-dev promotion PR so future development releases also stop requiring
-removed destination credentials. Keep its protected mode at standby, verify the
-reviewed main tree and both histories, and never directly push `dev`, activate
-development work, prepare its schema in standby or execute a retired migration
-command. A code rollback uses an approved reviewed release;
-it must not recreate destination credentials or revive the cancelled workflow.
+Neon, Clerk, tenant mappings, connections, provider grants, jobs, checkpoints and
+evidence stay where they are. The path remains browser → Vercel same-origin
+`/api/*` → proxy-authenticated Modal FastAPI → Neon.

@@ -1,4 +1,4 @@
-"""Cancelled operator entrypoints cannot inspect or mutate any environment."""
+"""Retired operator entrypoints cannot inspect or mutate any environment."""
 
 import subprocess
 import sys
@@ -32,5 +32,5 @@ def test_retired_entrypoint_refuses_before_sdk_import_or_credentials(script, arg
     )
     assert result.returncode == 2
     assert result.stdout == ""
-    assert result.stderr == "Workspace migration was cancelled; this operator is retired.\n"
+    assert result.stderr == "This workspace migration operator is retired.\n"
     assert sentinel not in result.stderr

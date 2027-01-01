@@ -97,12 +97,7 @@ def test_guarded_helpers_import_actual_modal_module_with_clean_interpreter(
         """#!/usr/bin/env bash
 set -euo pipefail
 if [[ "$*" == "token info"* ]]; then
-  if [[ "$*" == *"--profile transilience-dev"* \
-    || "${MODAL_TOKEN_ID:-}" == "ak-synthetic-destination-service-test" ]]; then
-    printf 'Workspace: transilience-dev (ac-vKiTpKS3Ayivec1BO6d1j5)\n'
-  else
-    printf 'Workspace: transilience (ac-v1CZ9TWcqA7282i3kcFYa9)\n'
-  fi
+  printf 'Workspace: transilience-dev (ac-vKiTpKS3Ayivec1BO6d1j5)\n'
   exit 0
 fi
 if [[ "$*" == "app list"* ]]; then printf '[]\n'; exit 0; fi

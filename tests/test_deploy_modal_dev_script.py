@@ -40,15 +40,15 @@ esac
         """#!/usr/bin/env bash
 set -euo pipefail
 if [[ "$*" == "token info"* ]]; then
-  workspace="${FAKE_MODAL_WORKSPACE:-transilience}"
+  workspace="${FAKE_MODAL_WORKSPACE:-transilience-dev}"
   if [[ -z "${FAKE_MODAL_WORKSPACE:-}" ]]; then
-    if [[ "$*" == *"--profile transilience-dev"* \
+    if [[ "$*" == *"--profile transilience" \
       || "${MODAL_TOKEN_ID:-}" == "ak-synthetic-destination-service-test" ]]; then
-      workspace="transilience-dev"
+      workspace="transilience"
     fi
   fi
-  workspace_id="ac-v1CZ9TWcqA7282i3kcFYa9"
-  if [[ "$workspace" == "transilience-dev" ]]; then workspace_id="ac-vKiTpKS3Ayivec1BO6d1j5"; fi
+  workspace_id="ac-vKiTpKS3Ayivec1BO6d1j5"
+  if [[ "$workspace" == "transilience" ]]; then workspace_id="ac-v1CZ9TWcqA7282i3kcFYa9"; fi
   printf 'Token: ak-synthetic-sensitive-metadata\nWorkspace: %s (%s)\n' "$workspace" "$workspace_id"
   exit 0
 fi
@@ -182,14 +182,14 @@ def test_development_deploy_runs_checks_migration_deploy_and_smoke_tests(
     assert calls.count("jira-flag false\n") == 4
     assert (
         "smoke scripts/verify_modal_ingress.py --environment development "
-        "--modal-origin https://transilience-denali-dev--denali-dev-api.modal.run "
+        "--modal-origin https://transilience-dev-denali-dev--denali-dev-api.modal.run "
         "--web-origin https://denali-dev.transilience.cloud "
-        f"--workspace transilience --execution-mode active --expected-revision {SHA} "
+        f"--workspace transilience-dev --execution-mode active --expected-revision {SHA} "
         "--include-development-routes"
     ) in calls
     assert "wk-synthetic-deploy-test" not in calls
     assert "ws-synthetic-deploy-test" not in calls
-    assert calls.count(f"deployment transilience denali-dev denali-dev active {SHA}") == 4
+    assert calls.count(f"deployment transilience-dev denali-dev denali-dev active {SHA}") == 4
 
 
 def test_development_deploy_rejects_stale_backend_without_shared_route(tmp_path: Path) -> None:
@@ -223,7 +223,7 @@ def test_development_standby_selector_stays_nonexecuting(tmp_path):
     assert result.returncode == 0, result.stderr
     calls = (tmp_path / "calls.log").read_text()
     assert "migrate_database" not in calls and "database_status" not in calls
-    assert f"deployment transilience denali-dev denali-dev standby {SHA}" in calls
+    assert f"deployment transilience-dev denali-dev denali-dev standby {SHA}" in calls
 
 
 def test_development_defaults_to_standby_when_selector_is_unset(tmp_path):
@@ -234,11 +234,11 @@ def test_development_defaults_to_standby_when_selector_is_unset(tmp_path):
     assert result.returncode == 0, result.stderr
     calls = (tmp_path / "calls.log").read_text()
     assert "migrate_database" not in calls and "database_status" not in calls
-    assert f"deployment transilience denali-dev denali-dev standby {SHA}" in calls
+    assert f"deployment transilience-dev denali-dev denali-dev standby {SHA}" in calls
 
 
 @pytest.mark.parametrize("arguments", [
-    ("--workspace", "transilience-dev"), ("--execution-mode", "active"),
+    ("--workspace", "transilience"), ("--execution-mode", "active"),
     ("--prepare-source-schema",),
 ])
 def test_retired_migration_arguments_are_refused(tmp_path, arguments):
@@ -248,7 +248,7 @@ def test_retired_migration_arguments_are_refused(tmp_path, arguments):
 
 
 def test_wrong_source_credentials_fail_before_mutation(tmp_path):
-    result = _run(tmp_path, FAKE_MODAL_WORKSPACE="transilience-dev")
+    result = _run(tmp_path, FAKE_MODAL_WORKSPACE="transilience")
     assert result.returncode == 1
     assert "authenticated Modal workspace" in result.stderr
     assert not (tmp_path / "calls.log").exists()
